@@ -68,4 +68,49 @@ router.post('/', async (req, res) => {
   }
 });
 
+// PUT /api/sedes/:id
+router.put('/:id', async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { nombre, municipio, direccion, activo } = req.body;
+
+    const query = `
+      UPDATE sedes
+      SET
+        nombre = COALESCE($1, nombre),
+        municipio = COALESCE($2, municipio),
+        direccion = COALESCE($3, direccion),
+        activo = COALESCE($4, activo)
+      WHERE id::text = $5 OR nombre = $5
+      RETURNING *;
+    `;
+
+    const values = [
+      nombre !== undefined ? nombre.trim() : null,
+      municipio !== undefined ? (municipio ? municipio.trim() : null) : null,
+      direccion !== undefined ? (direccion ? direccion.trim() : null) : null,
+      activo !== undefined ? (activo === true || activo === 'true') : null,
+      id
+    ];
+
+    const result = await pool.query(query, values);
+
+    if (result.rows.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: `Sede con ID/Nombre "${id}" no encontrada.`
+      });
+    }
+
+    res.json({
+      success: true,
+      message: 'Sede actualizada exitosamente.',
+      data: result.rows[0]
+    });
+  } catch (error) {
+    console.error('Error al actualizar sede:', error.message);
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
 export default router;
