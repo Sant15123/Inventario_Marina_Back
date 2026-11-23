@@ -233,7 +233,7 @@ router.get('/proyectos', async (req, res) => {
 // POST /api/proyectos - Crear nuevo proyecto STEAM
 router.post('/proyectos', async (req, res) => {
   try {
-    const { nombre, sede_municipio, descripcion, activo = true } = req.body;
+    const { nombre, sede_municipio, descripcion, activo = true, programa = 'Robótica' } = req.body;
 
     if (!nombre || !nombre.trim()) {
       return res.status(400).json({
@@ -243,8 +243,8 @@ router.post('/proyectos', async (req, res) => {
     }
 
     const query = `
-      INSERT INTO proyectos_steam (nombre, sede_municipio, descripcion, activo)
-      VALUES ($1, $2, $3, $4)
+      INSERT INTO proyectos_steam (nombre, sede_municipio, descripcion, activo, programa)
+      VALUES ($1, $2, $3, $4, $5)
       RETURNING *;
     `;
 
@@ -252,7 +252,8 @@ router.post('/proyectos', async (req, res) => {
       nombre.trim(),
       sede_municipio ? sede_municipio.trim() : null,
       descripcion ? descripcion.trim() : null,
-      activo !== undefined ? (activo === true || activo === 'true') : true
+      activo !== undefined ? (activo === true || activo === 'true') : true,
+      programa ? String(programa).trim() : 'Robótica'
     ]);
 
     const nuevoProyecto = result.rows[0];
@@ -286,7 +287,7 @@ router.post('/proyectos', async (req, res) => {
 router.put('/proyectos/:id', async (req, res) => {
   try {
     const { id } = req.params;
-    const { nombre, sede_municipio, descripcion, activo } = req.body;
+    const { nombre, sede_municipio, descripcion, activo, programa } = req.body;
 
     const query = `
       UPDATE proyectos_steam
@@ -294,8 +295,9 @@ router.put('/proyectos/:id', async (req, res) => {
         nombre = COALESCE($1, nombre),
         sede_municipio = COALESCE($2, sede_municipio),
         descripcion = COALESCE($3, descripcion),
-        activo = COALESCE($4, activo)
-      WHERE id = $5
+        activo = COALESCE($4, activo),
+        programa = COALESCE($5, programa)
+      WHERE id = $6
       RETURNING *;
     `;
 
@@ -304,6 +306,7 @@ router.put('/proyectos/:id', async (req, res) => {
       sede_municipio !== undefined ? sede_municipio.trim() : null,
       descripcion !== undefined ? descripcion.trim() : null,
       activo !== undefined ? (activo === true || activo === 'true') : null,
+      programa !== undefined ? String(programa).trim() : null,
       id
     ];
 
