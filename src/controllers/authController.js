@@ -24,7 +24,7 @@ export const login = async (req, res) => {
 
     // 1. Buscar al usuario en public.perfiles por email o documento normalizado a minúsculas
     const query = `
-      SELECT id, documento, nombre_completo, telefono, email, rol, sede, cargo, activo, password
+      SELECT id, documento, nombre_completo, telefono, email, rol, sede, cargo, activo, avatar_url, proyectos_asignados, password
       FROM perfiles
       WHERE LOWER(TRIM(email)) = $1 OR LOWER(TRIM(documento)) = $1
       LIMIT 1;
@@ -95,7 +95,8 @@ export const login = async (req, res) => {
       rol: perfil.rol,
       sede: perfil.sede || 'Medellín',
       cargo: perfil.cargo || 'Funcionario FMO',
-      avatar_url: perfil.avatar_url || null
+      avatar_url: perfil.avatar_url || null,
+      proyectos_asignados: perfil.proyectos_asignados || []
     };
 
     const token = generateToken(tokenPayload);

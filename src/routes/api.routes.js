@@ -2552,7 +2552,7 @@ router.get('/usuarios', async (req, res) => {
   try {
     const { rol, search, sede, activo } = req.query;
 
-    let query = 'SELECT id, documento, nombre_completo, telefono, email, rol, activo, sede, cargo, avatar_url, created_at, updated_at FROM perfiles WHERE 1=1';
+    let query = 'SELECT id, documento, nombre_completo, telefono, email, rol, activo, sede, cargo, avatar_url, proyectos_asignados, created_at, updated_at FROM perfiles WHERE 1=1';
     const params = [];
 
     if (rol) {
@@ -2598,8 +2598,8 @@ const handleGetUsuarioPorId = async (req, res) => {
     const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
 
     const query = isUuid
-      ? 'SELECT id, documento, nombre_completo, telefono, email, rol, activo, sede, cargo, avatar_url, created_at, updated_at FROM perfiles WHERE id = $1'
-      : 'SELECT id, documento, nombre_completo, telefono, email, rol, activo, sede, cargo, avatar_url, created_at, updated_at FROM perfiles WHERE LOWER(documento) = LOWER($1) OR LOWER(email) = LOWER($1)';
+      ? 'SELECT id, documento, nombre_completo, telefono, email, rol, activo, sede, cargo, avatar_url, proyectos_asignados, created_at, updated_at FROM perfiles WHERE id = $1'
+      : 'SELECT id, documento, nombre_completo, telefono, email, rol, activo, sede, cargo, avatar_url, proyectos_asignados, created_at, updated_at FROM perfiles WHERE LOWER(documento) = LOWER($1) OR LOWER(email) = LOWER($1)';
 
     const result = await pool.query(query, [id]);
 
@@ -2625,7 +2625,7 @@ router.get('/perfiles', async (req, res) => {
   try {
     const { rol, search, sede, activo } = req.query;
 
-    let query = 'SELECT id, documento, nombre_completo, telefono, email, rol, activo, sede, cargo, avatar_url, created_at, updated_at FROM perfiles WHERE 1=1';
+    let query = 'SELECT id, documento, nombre_completo, telefono, email, rol, activo, sede, cargo, avatar_url, proyectos_asignados, created_at, updated_at FROM perfiles WHERE 1=1';
     const params = [];
 
     if (rol) {
@@ -2676,7 +2676,8 @@ router.post('/usuarios', requireAdminOnly, async (req, res) => {
       sede,
       cargo,
       avatar_url,
-      password
+      password,
+      proyectos_asignados
     } = req.body;
 
     // 1. Validaciones previas en servidor:
@@ -2690,8 +2691,8 @@ router.post('/usuarios', requireAdminOnly, async (req, res) => {
     if (!email || String(email).trim() === '') {
       return res.status(400).json({ error: 'El correo electrónico es obligatorio.' });
     }
-    // Validar rol si se proporciona
-    const rolesValidos = ['administrador', 'supervisor', 'operador', 'usuario'];
+    // Validar rol si se proporciona (incluye rol 'coordinador')
+    const rolesValidos = ['administrador', 'coordinador', 'operador', 'supervisor', 'usuario'];
     const finalRol = rol ? String(rol).trim().toLowerCase() : 'usuario';
     if (!rolesValidos.includes(finalRol)) {
       return res.status(400).json({
@@ -2701,13 +2702,31 @@ router.post('/usuarios', requireAdminOnly, async (req, res) => {
 
     // 1. Asignación de Contraseña por Defecto al Registrar Nuevo Usuario:
     // Si no se proporciona una contraseña personalizada, asignar por defecto según el rol:
-    // administrador -> 'admin123', supervisor -> 'sup123', operador -> 'oper123', usuario -> 'usu123'
+    // administrador -> 'admin123', coordinador -> 'coord123', supervisor -> 'sup123', operador -> 'oper123', usuario -> 'usu123'
     let effectivePassword = password && String(password).trim() !== '' ? String(password).trim() : null;
     if (!effectivePassword) {
       if (finalRol === 'administrador') effectivePassword = 'admin123';
+      else if (finalRol === 'coordinador') effectivePassword = 'coord123';
       else if (finalRol === 'supervisor') effectivePassword = 'sup123';
       else if (finalRol === 'operador') effectivePassword = 'oper123';
       else effectivePassword = 'usu123';
+    }
+
+    // Normalizar proyectos_asignados (arreglo de strings)
+    let cleanProyectosAsignados = [];
+    if (Array.isArray(proyectos_asignados)) {
+      cleanProyectosAsignados = proyectos_asignados.filter(Boolean).map(String);
+    } else if (typeof proyectos_asignados === 'string') {
+      try {
+        const parsed = JSON.parse(proyectos_asignados);
+        if (Array.isArray(parsed)) cleanProyectosAsignados = parsed.filter(Boolean).map(String);
+      } catch (_) {
+        if (proyectos_asignados.startsWith('{') && proyectos_asignados.endsWith('}')) {
+          cleanProyectosAsignados = proyectos_asignados.slice(1, -1).split(',').map((s) => s.trim().replace(/^"|"$/g, '')).filter(Boolean);
+        } else if (proyectos_asignados.trim()) {
+          cleanProyectosAsignados = [proyectos_asignados.trim()];
+        }
+      }
     }
 
     // Validar formato de correo y que la contraseña cumpla con mínimo 6 o 8 caracteres si se especifica
@@ -2752,7 +2771,8 @@ router.post('/usuarios', requireAdminOnly, async (req, res) => {
         rol: finalRol,
         sede: sede ? String(sede).trim() : 'Medellín',
         cargo: cargo ? String(cargo).trim() : null,
-        avatar_url: avatar_url || null
+        avatar_url: avatar_url || null,
+        proyectos_asignados: cleanProyectosAsignados
       }
     });
 
@@ -2760,7 +2780,7 @@ router.post('/usuarios', requireAdminOnly, async (req, res) => {
       return res.status(400).json({ error: authError.message });
     }
 
-    // Paso 2 (Registrar datos en la tabla pública perfiles incluyendo password hasheado)
+    // Paso 2 (Registrar datos en la tabla pública perfiles incluyendo password hasheado y proyectos_asignados)
     const { data: perfilData, error: perfilError } = await supabaseAdmin
       .from('perfiles')
       .insert({
@@ -2773,7 +2793,8 @@ router.post('/usuarios', requireAdminOnly, async (req, res) => {
         sede: sede ? String(sede).trim() : 'Medellín',
         cargo: cargo ? String(cargo).trim() : null,
         avatar_url: avatar_url || null,
-        password: passwordHash
+        password: passwordHash,
+        proyectos_asignados: cleanProyectosAsignados
       })
       .select()
       .single();
@@ -2784,9 +2805,9 @@ router.post('/usuarios', requireAdminOnly, async (req, res) => {
       return res.status(500).json({ error: 'Error al registrar el perfil en la base de datos' });
     }
 
-    // Asegurar que el hash quede también en postgres pool si supabaseAdmin tuvo problemas con la columna
+    // Asegurar que el hash y proyectos_asignados queden también en postgres pool
     try {
-      await pool.query('UPDATE perfiles SET password = $1 WHERE id = $2', [passwordHash, perfilData.id]);
+      await pool.query('UPDATE perfiles SET password = $1, proyectos_asignados = $2 WHERE id = $3', [passwordHash, cleanProyectosAsignados, perfilData.id]);
     } catch {
       // Continuar
     }
@@ -2849,14 +2870,15 @@ router.put('/usuarios/:id', requireAdminOnly, async (req, res) => {
       cargo,
       activo,
       avatar_url,
-      password
+      password,
+      proyectos_asignados
     } = req.body;
 
     const nombreFinal = nombre_completo !== undefined ? nombre_completo : nombre;
     const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
 
     if (rol) {
-      const rolesValidos = ['administrador', 'operador', 'supervisor', 'usuario'];
+      const rolesValidos = ['administrador', 'coordinador', 'operador', 'supervisor', 'usuario'];
       if (!rolesValidos.includes(rol.toLowerCase())) {
         return res.status(400).json({
           success: false,
@@ -2893,6 +2915,24 @@ router.put('/usuarios/:id', requireAdminOnly, async (req, res) => {
     if (cargo !== undefined) addField('cargo', cargo ? cargo.trim() : null);
     if (activo !== undefined && activo !== null) addField('activo', activo);
     if (avatar_url !== undefined) addField('avatar_url', avatar_url || null);
+    if (proyectos_asignados !== undefined) {
+      let cleanProyectos = [];
+      if (Array.isArray(proyectos_asignados)) {
+        cleanProyectos = proyectos_asignados.filter(Boolean).map(String);
+      } else if (typeof proyectos_asignados === 'string') {
+        try {
+          const parsed = JSON.parse(proyectos_asignados);
+          if (Array.isArray(parsed)) cleanProyectos = parsed.filter(Boolean).map(String);
+        } catch (_) {
+          if (proyectos_asignados.startsWith('{') && proyectos_asignados.endsWith('}')) {
+            cleanProyectos = proyectos_asignados.slice(1, -1).split(',').map((s) => s.trim().replace(/^"|"$/g, '')).filter(Boolean);
+          } else if (proyectos_asignados.trim()) {
+            cleanProyectos = [proyectos_asignados.trim()];
+          }
+        }
+      }
+      addField('proyectos_asignados', cleanProyectos);
+    }
 
     // CRÍTICO: Bajo ninguna circunstancia actualizar la columna password si viene vacía o no fue enviada
     if (hasValidPassword && passwordHash) {
@@ -3054,8 +3094,11 @@ router.put('/usuarios/:id', requireAdminOnly, async (req, res) => {
         const authUpdates = {};
         if (emailFinal) authUpdates.email = emailFinal;
         if (hasValidPassword) authUpdates.password = password.trim();
-        if (avatar_url !== undefined) {
-          authUpdates.user_metadata = { avatar_url: avatar_url || null };
+        if (avatar_url !== undefined || proyectos_asignados !== undefined) {
+          authUpdates.user_metadata = {
+            ...(avatar_url !== undefined ? { avatar_url: avatar_url || null } : {}),
+            ...(proyectos_asignados !== undefined ? { proyectos_asignados: Array.isArray(proyectos_asignados) ? proyectos_asignados : [] } : {})
+          };
         }
         if (Object.keys(authUpdates).length > 0) {
           await supabaseAdmin.auth.admin.updateUserById(perfilActualizado.id, authUpdates);
