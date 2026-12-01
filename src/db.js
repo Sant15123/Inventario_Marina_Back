@@ -241,6 +241,52 @@ export const initDb = async () => {
       ALTER TABLE perfiles ADD COLUMN IF NOT EXISTS cargo VARCHAR(150);
       ALTER TABLE perfiles ADD COLUMN IF NOT EXISTS password VARCHAR(255);
       ALTER TABLE historial_movimientos ADD COLUMN IF NOT EXISTS documento_responsable VARCHAR(50);
+
+      CREATE TABLE IF NOT EXISTS solicitudes_compra (
+        id BIGSERIAL PRIMARY KEY,
+        usuario_id TEXT,
+        usuario_nombre TEXT NOT NULL,
+        sede TEXT DEFAULT 'Medellín',
+        categoria_destino TEXT DEFAULT 'consumibles',
+        nombre_producto TEXT NOT NULL,
+        url_compra TEXT,
+        cantidad INT DEFAULT 1,
+        precio_estimado NUMERIC(14, 2) DEFAULT 0,
+        fecha_requerida DATE,
+        justificacion TEXT NOT NULL,
+        prioridad TEXT DEFAULT 'Media',
+        estado TEXT DEFAULT 'Pendiente',
+        ingresado_inventario BOOLEAN DEFAULT FALSE,
+        item_inventario_id TEXT,
+        observaciones_admin TEXT,
+        creado_en TIMESTAMPTZ DEFAULT NOW(),
+        updated_at TIMESTAMPTZ DEFAULT NOW()
+      );
+      ALTER TABLE solicitudes_compra ADD COLUMN IF NOT EXISTS solicitante_nombre TEXT;
+      ALTER TABLE solicitudes_compra ADD COLUMN IF NOT EXISTS solicitante_documento TEXT;
+      ALTER TABLE solicitudes_compra ADD COLUMN IF NOT EXISTS solicitante_correo TEXT;
+      ALTER TABLE solicitudes_compra ADD COLUMN IF NOT EXISTS solicitante_telefono TEXT;
+      ALTER TABLE solicitudes_compra ADD COLUMN IF NOT EXISTS sede_destino TEXT;
+      ALTER TABLE solicitudes_compra ADD COLUMN IF NOT EXISTS proyecto_steam TEXT;
+      ALTER TABLE solicitudes_compra ADD COLUMN IF NOT EXISTS proyecto_steam_id TEXT;
+      ALTER TABLE solicitudes_compra ADD COLUMN IF NOT EXISTS radicado TEXT;
+      ALTER TABLE solicitudes_compra ADD COLUMN IF NOT EXISTS categoria TEXT;
+      ALTER TABLE solicitudes_compra ADD COLUMN IF NOT EXISTS cantidad_solicitada INT DEFAULT 1;
+      ALTER TABLE solicitudes_compra ADD COLUMN IF NOT EXISTS cantidad_aprobada INT;
+      ALTER TABLE solicitudes_compra ADD COLUMN IF NOT EXISTS valor_estimado_compra NUMERIC(14, 2) DEFAULT 0;
+      ALTER TABLE solicitudes_compra ADD COLUMN IF NOT EXISTS valor_final_compra NUMERIC(14, 2) DEFAULT 0;
+      ALTER TABLE solicitudes_compra ADD COLUMN IF NOT EXISTS valor_total_compra NUMERIC(14, 2) DEFAULT 0;
+      ALTER TABLE solicitudes_compra ADD COLUMN IF NOT EXISTS evaluado_por TEXT;
+      ALTER TABLE solicitudes_compra ADD COLUMN IF NOT EXISTS evaluado_por_id TEXT;
+      ALTER TABLE solicitudes_compra ADD COLUMN IF NOT EXISTS fecha_evaluacion TIMESTAMPTZ;
+      ALTER TABLE solicitudes_compra ADD COLUMN IF NOT EXISTS observaciones_coordinador TEXT;
+      ALTER TABLE solicitudes_compra ADD COLUMN IF NOT EXISTS proveedor TEXT;
+      ALTER TABLE solicitudes_compra ADD COLUMN IF NOT EXISTS numero_factura_orden TEXT;
+      ALTER TABLE solicitudes_compra ADD COLUMN IF NOT EXISTS fecha_compra DATE;
+      ALTER TABLE solicitudes_compra ADD COLUMN IF NOT EXISTS observaciones_compra TEXT;
+      ALTER TABLE solicitudes_compra ADD COLUMN IF NOT EXISTS items JSONB DEFAULT '[]'::jsonb;
+      ALTER TABLE solicitudes_compra ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ DEFAULT NOW();
+      ALTER TABLE solicitudes_compra ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW();
     `);
 
     // Sincronizar custodio_documento y solicitante_documento en prestamos

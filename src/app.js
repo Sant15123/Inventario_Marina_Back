@@ -12,6 +12,7 @@ import authRoutes from './routes/auth.js';
 import sedesRoutes from './routes/sedes.routes.js';
 import dashboardRoutes from './routes/dashboard.routes.js';
 import mobiliarioRoutes from './routes/mobiliarioRoutes.js';
+import solicitudesCompraRoutes from './routes/solicitudesCompra.routes.js';
 
 dotenv.config();
 
@@ -42,6 +43,9 @@ app.use('/api/dashboard', dashboardRoutes);
 
 // Rutas de mobiliario (/api/mobiliario)
 app.use('/api/mobiliario', mobiliarioRoutes);
+
+// Rutas de gestión de compras (/api/solicitudes-compra)
+app.use('/api/solicitudes-compra', solicitudesCompraRoutes);
 
 // Rutas directas para el frontend (/api/activos, /api/consumibles, /api/prestamos)
 app.use('/api', apiRoutes);
