@@ -5,20 +5,16 @@
  */
 export function verifyToken(req, res, next) {
   const authHeader = req.headers.authorization;
+  const queryToken = typeof req.query?.token === 'string' ? req.query.token.trim() : '';
 
-  if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    return res.status(401).json({
-      success: false,
-      error: 'Acceso no autorizado: Se requiere token de autenticación (Bearer token).'
-    });
-  }
-
-  const token = authHeader.split(' ')[1]?.trim();
+  const token = authHeader && authHeader.startsWith('Bearer ')
+    ? authHeader.split(' ')[1]?.trim()
+    : queryToken;
 
   if (!token) {
     return res.status(401).json({
       success: false,
-      error: 'Token de autenticación no proporcionado.'
+      error: 'Acceso no autorizado: Se requiere token de autenticación (Bearer token).'
     });
   }
 

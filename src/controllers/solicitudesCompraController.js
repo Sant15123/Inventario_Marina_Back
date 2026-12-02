@@ -3,6 +3,68 @@ import { pool } from '../db.js';
 const ROLES_CONSULTA_Y_CREACION = ['administrador', 'supervisor', 'operador', 'coordinador', 'usuario'];
 const ROLES_GESTION_COMPRAS = ['administrador', 'supervisor', 'coordinador', 'operador'];
 
+const comprasSseClients = new Set();
+
+export function emitComprasChange(action = 'updated', id = null) {
+  if (comprasSseClients.size === 0) return;
+  const payload = JSON.stringify({
+    type: 'compras_change',
+    action,
+    id: id || null,
+    timestamp: new Date().toISOString()
+  });
+  const chunk = `event: compras_change\ndata: ${payload}\n\n`;
+  for (const clientRes of comprasSseClients) {
+    try {
+      clientRes.write(chunk);
+    } catch {
+      comprasSseClients.delete(clientRes);
+    }
+  }
+}
+
+/**
+ * GET /api/solicitudes-compra/events
+ * Stream Server-Sent Events (SSE) para sincronizar Gestión de Compras en tiempo real.
+ */
+export const streamSolicitudesCompraEvents = (req, res) => {
+  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
+  if (typeof res.flushHeaders === 'function') {
+    res.flushHeaders();
+  }
+
+  comprasSseClients.add(res);
+  try {
+    res.write(`: connected\n\nevent: connected\ndata: ${JSON.stringify({ ok: true, timestamp: new Date().toISOString() })}\n\n`);
+  } catch {
+    comprasSseClients.delete(res);
+    return;
+  }
+
+  const heartbeat = setInterval(() => {
+    try {
+      res.write(`: heartbeat ${Date.now()}\n\n`);
+    } catch {
+      clearInterval(heartbeat);
+      comprasSseClients.delete(res);
+    }
+  }, 25000);
+  if (typeof heartbeat.unref === 'function') {
+    heartbeat.unref();
+  }
+
+  const cleanup = () => {
+    clearInterval(heartbeat);
+    comprasSseClients.delete(res);
+  };
+
+  req.on('close', cleanup);
+  res.on('close', cleanup);
+};
+
 let comprasSchemaReady = false;
 
 /**
@@ -402,6 +464,7 @@ export const crearSolicitudesCompra = async (req, res) => {
     }
 
     await client.query('COMMIT');
+    emitComprasChange('created', inserted[0]?.id || null);
     return res.status(201).json({
       success: true,
       data: inserted,
@@ -495,9 +558,12 @@ async function aplicarActualizacionSolicitud(req, res, overrides = {}) {
       });
     }
 
+    const formattedRow = formatSolicitudCompraRow(updRes.rows[0]);
+    emitComprasChange(overrides.estado ? String(overrides.estado).toLowerCase() : 'updated', formattedRow?.id || targetId);
+
     return res.status(200).json({
       success: true,
-      data: formatSolicitudCompraRow(updRes.rows[0])
+      data: formattedRow
     });
   } catch (err) {
     console.error('Error al actualizar solicitud de compra:', err.message);
@@ -640,9 +706,11 @@ export const ingresarCompraInventario = async (req, res) => {
     }
 
     await client.query('COMMIT');
+    const formattedRow = formatSolicitudCompraRow(updRes.rows[0]);
+    emitComprasChange('ingresado_inventario', formattedRow?.id || targetId);
     return res.status(200).json({
       success: true,
-      data: formatSolicitudCompraRow(updRes.rows[0]),
+      data: formattedRow,
       item: itemInsertado
     });
   } catch (err) {

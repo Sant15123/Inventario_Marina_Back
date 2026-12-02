@@ -7,13 +7,17 @@ import {
   actualizarSolicitudCompra,
   evaluarSolicitudCompra,
   registrarCompraSolicitud,
-  ingresarCompraInventario
+  ingresarCompraInventario,
+  streamSolicitudesCompraEvents
 } from '../controllers/solicitudesCompraController.js';
 
 const router = Router();
 
-// Todas las rutas de /api/solicitudes-compra requieren JWT válido (Authorization: Bearer <token>)
+// Todas las rutas de /api/solicitudes-compra requieren JWT válido (Authorization: Bearer <token> o ?token=)
 router.use(verifyToken);
+
+// Canal SSE en tiempo real (debe ir antes de /:id)
+router.get('/events', streamSolicitudesCompraEvents);
 
 // Listado y creación
 router.get('/', listarSolicitudesCompra);
