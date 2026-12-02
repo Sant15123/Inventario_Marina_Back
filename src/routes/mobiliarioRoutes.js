@@ -1,6 +1,7 @@
 import express from 'express';
 import {
   getMobiliario,
+  getMobiliarioById,
   getSiguientePlacaMobiliario,
   createMobiliario,
   updateMobiliario,
@@ -14,6 +15,9 @@ router.get('/siguiente-placa', getSiguientePlacaMobiliario);
 
 // GET /api/mobiliario
 router.get('/', getMobiliario);
+
+// GET /api/mobiliario/:id (soporta UUID o placa)
+router.get('/:id', getMobiliarioById);
 
 // POST /api/mobiliario
 router.post('/', createMobiliario);

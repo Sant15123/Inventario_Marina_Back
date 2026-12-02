@@ -58,16 +58,18 @@ export const MobiliarioModel = {
   },
 
   /**
-   * Busca un mobiliario por su ID (UUID)
+   * Busca un mobiliario por su ID (UUID) o placa
    */
   async findById(id) {
-    const query = `
-      SELECT *
-      FROM mobiliario
-      WHERE id = $1
-    `;
-    const result = await pool.query(query, [id]);
-    return result.rows[0] || null;
+    const raw = String(id || '').trim();
+    if (!raw) return null;
+    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(raw);
+    if (isUuid) {
+      const result = await pool.query('SELECT * FROM mobiliario WHERE id = $1 LIMIT 1', [raw]);
+      if (result.rows[0]) return result.rows[0];
+    }
+    const byPlaca = await pool.query('SELECT * FROM mobiliario WHERE LOWER(placa) = LOWER($1) LIMIT 1', [raw]);
+    return byPlaca.rows[0] || null;
   },
 
   /**

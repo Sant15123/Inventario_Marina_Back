@@ -30,6 +30,30 @@ export const getMobiliario = async (req, res) => {
   }
 };
 
+export const getMobiliarioById = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const item = await MobiliarioModel.findById(id);
+    if (!item) {
+      return res.status(404).json({
+        success: false,
+        message: `No se encontró ningún mobiliario con identificador "${id}"`
+      });
+    }
+    return res.status(200).json({
+      success: true,
+      data: item
+    });
+  } catch (error) {
+    console.error('Error al obtener mobiliario por ID:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Error al obtener mobiliario',
+      error: error.message
+    });
+  }
+};
+
 /**
  * GET /api/mobiliario/siguiente-placa
  * Consultar el último registro que empiece por MOB- y devolver el siguiente correlativo sugerido.
@@ -159,7 +183,7 @@ export const updateMobiliario = async (req, res) => {
     // Si se actualiza la placa, validar que no choque con otra
     if (req.body.placa && req.body.placa.trim().toLowerCase() !== existente.placa.toLowerCase()) {
       const repetida = await MobiliarioModel.findByPlaca(req.body.placa.trim());
-      if (repetida && repetida.id !== id) {
+      if (repetida && repetida.id !== existente.id) {
         return res.status(400).json({
           success: false,
           message: `La placa "${req.body.placa.trim()}" ya está en uso por otro mobiliario.`
@@ -167,7 +191,7 @@ export const updateMobiliario = async (req, res) => {
       }
     }
 
-    const updated = await MobiliarioModel.update(id, req.body);
+    const updated = await MobiliarioModel.update(existente.id, req.body);
 
     return res.status(200).json({
       success: true,
@@ -207,7 +231,7 @@ export const deleteMobiliario = async (req, res) => {
       });
     }
 
-    const eliminado = await MobiliarioModel.delete(id);
+    const eliminado = await MobiliarioModel.delete(existente.id);
 
     return res.status(200).json({
       success: true,

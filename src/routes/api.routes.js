@@ -1507,6 +1507,27 @@ router.post('/consumibles/entregas', requireOperadorOAdmin, async (req, res) => 
   }
 });
 
+// GET /api/consumibles/:id - Obtener consumible puntual por ID (después de /remisiones y /entregas)
+router.get('/consumibles/:id', async (req, res) => {
+  try {
+    const rawId = String(req.params.id || '').trim();
+    const result = await pool.query(
+      'SELECT * FROM consumibles WHERE LOWER(id) = LOWER($1) LIMIT 1',
+      [rawId]
+    );
+    if (result.rows.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: `Material o consumible con código "${rawId}" no encontrado`
+      });
+    }
+    res.json({ success: true, data: result.rows[0] });
+  } catch (error) {
+    console.error('Error al consultar consumible por ID:', error.message);
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
 // 3. PRÉSTAMOS
 // ==========================================
 
