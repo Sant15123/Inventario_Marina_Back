@@ -8,6 +8,9 @@ import {
   deleteMobiliario
 } from '../controllers/mobiliarioController.js';
 
+import { verifyToken } from '../middleware/verifyToken.js';
+import { requireAdminOnly } from '../middleware/roles.js';
+
 const router = express.Router();
 
 // GET /api/mobiliario/siguiente-placa (debe ir antes de /:id)
@@ -26,6 +29,7 @@ router.post('/', createMobiliario);
 router.put('/:id', updateMobiliario);
 
 // DELETE /api/mobiliario/:id
-router.delete('/:id', deleteMobiliario);
+// Eliminación permanente: solo Administrador con sesión válida
+router.delete('/:id', verifyToken, requireAdminOnly, deleteMobiliario);
 
 export default router;

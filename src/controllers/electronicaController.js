@@ -1,4 +1,11 @@
 import ElectronicaModel from '../models/Electronica.js';
+import { pool } from '../db.js';
+import {
+  datosResponsableEliminacion,
+  motivoEliminacion,
+  registrarEliminacion,
+  responderErrorEliminacion,
+} from '../services/eliminacion.service.js';
 
 /**
  * GET /api/equipos-electronica
@@ -180,32 +187,44 @@ export const updateElectronica = async (req, res) => {
 
 /**
  * DELETE /api/equipos-electronica/:id
- * Marca como Baja un equipo de electrónica por UUID o placa.
+ * Elimina PERMANENTEMENTE un equipo de electrónica por UUID o placa
+ * y deja constancia en historial_movimientos.
  */
 export const deleteElectronica = async (req, res) => {
+  const { id } = req.params;
+  const client = await pool.connect();
   try {
-    const { id } = req.params;
-    const motivo = req.body?.motivo || req.query?.motivo || 'Baja técnica de equipo de electrónica';
-    const updated = await ElectronicaModel.markBaja(id, motivo);
+    await client.query('BEGIN');
+    const eliminado = await ElectronicaModel.deletePermanente(id, client);
 
-    if (!updated) {
+    if (!eliminado) {
+      await client.query('ROLLBACK');
       return res.status(404).json({
         success: false,
         message: `No se encontró ningún equipo de electrónica con identificador "${id}"`,
       });
     }
 
+    await registrarEliminacion(client, {
+      elemento_nombre: eliminado.nombre,
+      placa_o_id: eliminado.placa,
+      cantidad: eliminado.cantidad || 1,
+      sede: eliminado.sede || 'Medellín',
+      detalles: `Eliminación permanente de equipo de electrónica (${eliminado.placa}). ${motivoEliminacion(req)}`,
+      ...datosResponsableEliminacion(req),
+    });
+
+    await client.query('COMMIT');
     return res.status(200).json({
       success: true,
-      message: 'Equipo de electrónica dado de baja exitosamente',
-      data: updated,
+      deletedCount: 1,
+      message: 'Equipo de electrónica eliminado permanentemente',
+      data: eliminado,
     });
   } catch (error) {
-    console.error('Error al dar de baja equipo de electrónica:', error);
-    return res.status(500).json({
-      success: false,
-      message: 'Error al dar de baja equipo de electrónica',
-      error: error.message,
-    });
+    await client.query('ROLLBACK').catch(() => {});
+    return responderErrorEliminacion(res, error, 'equipo de electrónica');
+  } finally {
+    client.release();
   }
 };

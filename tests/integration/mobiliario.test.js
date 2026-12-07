@@ -2,6 +2,14 @@ import { describe, it, expect, beforeAll, afterAll } from '@jest/globals';
 import request from 'supertest';
 import app from '../../src/app.js';
 import { pool } from '../../src/db.js';
+import { generateToken } from '../../src/middleware/verifyToken.js';
+
+const adminToken = generateToken({
+  id: '00000000-0000-0000-0000-000000000001',
+  documento: 'TEST-ADMIN',
+  nombre_completo: 'Admin Pruebas',
+  rol: 'administrador',
+});
 
 describe('Suite de Pruebas: Módulo de Mobiliario (/api/mobiliario)', () => {
   let createdId = null;
@@ -145,7 +153,9 @@ describe('Suite de Pruebas: Módulo de Mobiliario (/api/mobiliario)', () => {
   });
 
   it('DELETE /api/mobiliario/:id - debe eliminar el registro por ID', async () => {
-    const res = await request(app).delete(`/api/mobiliario/${createdId}`);
+    const res = await request(app)
+      .delete(`/api/mobiliario/${createdId}`)
+      .set('Authorization', `Bearer ${adminToken}`);
 
     expect(res.status).toBe(200);
     expect(res.body.success).toBe(true);
@@ -157,7 +167,9 @@ describe('Suite de Pruebas: Módulo de Mobiliario (/api/mobiliario)', () => {
   });
 
   it('DELETE /api/mobiliario/:id - debe retornar 404 si ya no existe', async () => {
-    const res = await request(app).delete(`/api/mobiliario/${createdId}`);
+    const res = await request(app)
+      .delete(`/api/mobiliario/${createdId}`)
+      .set('Authorization', `Bearer ${adminToken}`);
     expect(res.status).toBe(404);
     expect(res.body.success).toBe(false);
   });

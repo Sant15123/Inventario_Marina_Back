@@ -1,4 +1,10 @@
 import MobiliarioModel from '../models/Mobiliario.js';
+import { pool } from '../db.js';
+import {
+  datosResponsableEliminacion,
+  motivoEliminacion,
+  registrarEliminacion,
+} from '../services/eliminacion.service.js';
 
 /**
  * GET /api/mobiliario
@@ -233,8 +239,29 @@ export const deleteMobiliario = async (req, res) => {
 
     const eliminado = await MobiliarioModel.delete(existente.id);
 
+    // Constancia en historial_movimientos (no bloquea la respuesta si falla)
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      await registrarEliminacion(client, {
+        elemento_nombre: existente.nombre,
+        placa_o_id: existente.placa,
+        cantidad: existente.cantidad || 1,
+        sede: existente.sede || 'Medellín',
+        detalles: `Eliminación permanente de mobiliario (${existente.placa}). ${motivoEliminacion(req)}`,
+        ...datosResponsableEliminacion(req),
+      });
+      await client.query('COMMIT');
+    } catch (logErr) {
+      await client.query('ROLLBACK').catch(() => {});
+      console.error('No se pudo registrar la eliminación de mobiliario en el historial:', logErr.message);
+    } finally {
+      client.release();
+    }
+
     return res.status(200).json({
       success: true,
+      deletedCount: 1,
       message: 'Mobiliario eliminado exitosamente',
       data: eliminado
     });

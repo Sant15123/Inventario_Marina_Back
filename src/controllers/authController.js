@@ -305,3 +305,76 @@ export default {
   login,
   cambiarPassword
 };
+
+/**
+ * POST /api/auth/refresh
+ * Renueva la sesión de un usuario con token válido (firmado por este servidor y vigente).
+ * Vuelve a leer el perfil en la base de datos para reflejar cambios de rol, datos o desactivación.
+ */
+export const refreshToken = async (req, res) => {
+  try {
+    const usuarioToken = req.user || {};
+    const usuarioId = String(usuarioToken.id || '').trim();
+    const documento = String(usuarioToken.documento || '').trim();
+
+    const result = await pool.query(
+      `SELECT * FROM perfiles
+       WHERE ($1 <> '' AND id::text = $1) OR ($2 <> '' AND LOWER(documento) = LOWER($2))
+       LIMIT 1`,
+      [usuarioId, documento]
+    );
+
+    if (result.rows.length === 0) {
+      return res.status(401).json({
+        success: false,
+        error: 'Sesión inválida: el usuario ya no existe. Inicia sesión nuevamente.'
+      });
+    }
+
+    const perfil = result.rows[0];
+    if (perfil.activo === false) {
+      return res.status(403).json({
+        success: false,
+        error: 'Este usuario se encuentra inactivo en el sistema.'
+      });
+    }
+
+    let proyectos = perfil.proyectos_asignados || [];
+    if (typeof proyectos === 'string') {
+      try {
+        proyectos = proyectos.startsWith('[') ? JSON.parse(proyectos) : [proyectos];
+      } catch {
+        proyectos = [proyectos];
+      }
+    }
+
+    const tokenPayload = {
+      id: perfil.id,
+      documento: perfil.documento,
+      nombre: perfil.nombre_completo,
+      nombre_completo: perfil.nombre_completo,
+      email: perfil.email,
+      telefono: perfil.telefono || null,
+      rol: perfil.rol,
+      sede: perfil.sede || 'Medellín',
+      cargo: perfil.cargo || 'Funcionario FMO',
+      avatar_url: perfil.avatar_url || null,
+      proyectos_asignados: Array.isArray(proyectos) ? proyectos : []
+    };
+
+    const token = generateToken(tokenPayload);
+    return res.status(200).json({
+      success: true,
+      message: 'Sesión renovada',
+      token,
+      usuario: tokenPayload
+    });
+  } catch (error) {
+    console.error('Error en /api/auth/refresh:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Error interno al renovar la sesión.',
+      error: error.message
+    });
+  }
+};

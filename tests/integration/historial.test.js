@@ -2,19 +2,16 @@ import request from 'supertest';
 import app from '../../src/app.js';
 import { pool } from '../../src/db.js';
 import { registrarMovimiento } from '../../src/services/historial.service.js';
+import { generateToken } from '../../src/middleware/verifyToken.js';
 
 describe('Suite de Pruebas: Historial de Movimientos y Filtrado Personal por Rol', () => {
   const testUserId = 'a1b2c3d4-e5f6-7a8b-9c0d-1e2f3a4b5c6d';
   const testUserDoc = '1040321654';
   const testUserName = 'Yury Torres';
 
+  // Tokens firmados por el servidor (los tokens con firma falsa ahora se rechazan)
   function makeToken(payload) {
-    const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
-    const body = Buffer.from(JSON.stringify({
-      ...payload,
-      exp: Math.floor(Date.now() / 1000) + 3600
-    })).toString('base64url');
-    return `${header}.${body}.mock_sig`;
+    return generateToken(payload, 3600);
   }
 
   beforeAll(async () => {
@@ -152,14 +149,30 @@ describe('Suite de Pruebas: Historial de Movimientos y Filtrado Personal por Rol
       });
     });
 
-    it('GET /api/historial con query params ?rol=usuario&documento=... debe restringir al histórico individual', async () => {
+    it('GET /api/historial sin sesión debe responder 401 aunque se envíen ?rol=&documento= en la URL', async () => {
       const res = await request(app)
         .get('/api/historial')
         .query({
-          rol: 'usuario',
+          rol: 'administrador',
           documento: testUserDoc,
           usuario_id: testUserId
         });
+
+      expect(res.status).toBe(401);
+      expect(res.body.success).toBe(false);
+    });
+
+    it('GET /api/historial: un Usuario no puede consultar a otra persona con ?usuario_id= / ?rol=', async () => {
+      const userToken = makeToken({
+        id: testUserId,
+        documento: testUserDoc,
+        nombre: testUserName,
+        rol: 'usuario'
+      });
+      const res = await request(app)
+        .get('/api/historial')
+        .query({ rol: 'administrador', usuario_id: '00000000-0000-0000-0000-000000000000', documento: 'OTRO' })
+        .set('Authorization', `Bearer ${userToken}`);
 
       expect(res.status).toBe(200);
       expect(res.body.modo).toBe('personal');
@@ -202,7 +215,11 @@ describe('Suite de Pruebas: Historial de Movimientos y Filtrado Personal por Rol
 
   describe('Filtros Adicionales en Historial', () => {
     it('GET /api/historial?tipo=Préstamo - debe filtrar por tipo de movimiento', async () => {
-      const res = await request(app).get('/api/historial').query({ tipo: 'Préstamo' });
+      const adminToken = makeToken({ id: '834a1bc6-60e3-4401-bb6e-fe3e280575e3', documento: 'ADM-TEST', nombre: 'Admin', rol: 'administrador' });
+      const res = await request(app)
+        .get('/api/historial')
+        .query({ tipo: 'Préstamo' })
+        .set('Authorization', `Bearer ${adminToken}`);
       expect(res.status).toBe(200);
       expect(res.body.success).toBe(true);
       expect(Array.isArray(res.body.data)).toBe(true);

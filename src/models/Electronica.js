@@ -287,6 +287,21 @@ export const ElectronicaModel = {
     );
     return result.rows[0] || null;
   },
+
+  /**
+   * Elimina PERMANENTEMENTE un equipo de electrónica (DELETE físico).
+   * Si se pasa un cliente de transacción se usa ese; si no, el pool.
+   */
+  async deletePermanente(idOrPlaca, client = null) {
+    const existente = await this.findByIdOrPlaca(idOrPlaca);
+    if (!existente) return null;
+    const executor = client || pool;
+    const result = await executor.query(
+      'DELETE FROM equipos_electronica WHERE id = $1 RETURNING *',
+      [existente.id]
+    );
+    return result.rows[0] || null;
+  },
 };
 
 export default ElectronicaModel;

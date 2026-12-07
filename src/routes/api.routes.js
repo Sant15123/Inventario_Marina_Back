@@ -1,9 +1,15 @@
 import { Router } from 'express';
 import { pool } from '../db.js';
 import { registrarMovimiento, obtenerHistorial } from '../services/historial.service.js';
+import {
+  datosResponsableEliminacion,
+  motivoEliminacion,
+  registrarEliminacion,
+  responderErrorEliminacion,
+} from '../services/eliminacion.service.js';
 import bcrypt from 'bcrypt';
 import { supabase, supabaseAdmin } from '../config/supabase.js';
-import { verifyToken } from '../middleware/verifyToken.js';
+import { verifyToken, getVerifiedUser } from '../middleware/verifyToken.js';
 import { requireAdminOnly, requireOperadorOAdmin } from '../middleware/roles.js';
 import { loginLimiter } from '../middleware/rateLimiter.js';
 import * as authController from '../controllers/authController.js';
@@ -22,29 +28,23 @@ router.get('/dashboard', getDashboardKPIs);
 // 0. HISTORIAL DE MOVIMIENTOS Y AUDITORÍA
 // ==========================================
 
-// Helper para extraer datos del usuario autenticado (JWT en Authorization header, req.user, headers o query)
+// Helper para extraer datos del usuario autenticado.
+// Seguridad: identidad y rol salen SOLO de un token firmado por este servidor (getVerifiedUser).
+// Los filtros ?usuario_id= / ?documento= / ?responsable= solo los puede usar un Administrador o Supervisor
+// para consultar a otra persona; un usuario normal siempre queda limitado a sus propios datos.
 export function parseAuthUser(req) {
-  let user = req.user || null;
+  const user = getVerifiedUser(req);
+  const rol = (user?.rol || '').toLowerCase().trim();
+  const puedeConsultarOtros = rol === 'administrador' || rol === 'supervisor';
 
-  if (!user && req.headers.authorization && req.headers.authorization.startsWith('Bearer ')) {
-    const token = req.headers.authorization.split(' ')[1];
-    try {
-      const parts = token.split('.');
-      if (parts.length === 3) {
-        let base64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
-        while (base64.length % 4) base64 += '=';
-        const json = Buffer.from(base64, 'base64').toString('utf8');
-        user = JSON.parse(json);
-      }
-    } catch {
-      // Ignorar error de decodificación
-    }
-  }
+  const desdeQuery = (...valores) =>
+    puedeConsultarOtros ? (valores.find((v) => v !== undefined && v !== null && String(v).trim() !== '') || '') : '';
 
-  const usuario_id = (req.query.usuario_id || req.headers['x-user-id'] || user?.id || '').trim();
-  const documento = (req.query.documento || req.headers['x-user-documento'] || user?.documento || '').trim();
-  const responsable = (req.query.responsable || req.query.nombre || req.headers['x-user-name'] || user?.nombre || user?.nombre_completo || '').trim();
-  const rol = (req.query.rol || req.headers['x-user-role'] || user?.rol || '').toLowerCase().trim();
+  const usuario_id = String(desdeQuery(req.query.usuario_id) || user?.id || '').trim();
+  const documento = String(desdeQuery(req.query.documento) || user?.documento || '').trim();
+  const responsable = String(
+    desdeQuery(req.query.responsable, req.query.nombre) || user?.nombre || user?.nombre_completo || ''
+  ).trim();
 
   return {
     id: usuario_id || null,
@@ -60,6 +60,15 @@ router.get('/historial', async (req, res) => {
   try {
     const { tipo, search, placa_o_id, sede, limit = 200, offset = 0, personal } = req.query;
     const authUser = parseAuthUser(req);
+
+    // El historial (global o personal) solo se entrega a usuarios con sesión válida
+    if (!authUser.rawUser) {
+      return res.status(401).json({
+        success: false,
+        data: [],
+        error: 'Acceso no autorizado: inicia sesión para consultar el historial.'
+      });
+    }
 
     // Verificación de rol:
     // - Si el rol es administrador o supervisor (sin forzar personal=true y sin filtros específicos individuales), devolver listado completo (auditoría global).
@@ -776,56 +785,76 @@ router.patch('/activos/:id', requireAdminOnly, handleUpdateActivo);
 router.put('/activos/:placa', requireAdminOnly, handleUpdateActivo);
 router.patch('/activos/:placa', requireAdminOnly, handleUpdateActivo);
 
-// DELETE /api/activos/:id & /api/activos/:placa - Dar de baja activo con trazabilidad obligatoria
+// DELETE /api/activos/:id & /api/activos/:placa - Eliminación PERMANENTE de activo tecnológico
+// Borra la fila de la tabla activos y deja constancia en historial_movimientos.
+// Se bloquea si el equipo está en campo o tiene un préstamo sin devolver.
 const handleDeleteActivo = async (req, res) => {
-  const paramId = (req.params.id || req.params.placa || '').trim();
-  const isNumericId = /^\d+$/.test(paramId);
+  const paramId = String(req.params.id || req.params.placa || '').trim();
+  if (!paramId) {
+    return res.status(400).json({ success: false, message: 'Identificador del activo requerido.' });
+  }
 
+  const client = await pool.connect();
   try {
-    const findQuery = isNumericId
-      ? 'SELECT * FROM activos WHERE id = $1 OR LOWER(placa) = LOWER($2)'
-      : 'SELECT * FROM activos WHERE LOWER(placa) = LOWER($1)';
-    const findValues = isNumericId ? [parseInt(paramId, 10), paramId] : [paramId];
-    const findRes = await pool.query(findQuery, findValues);
+    await client.query('BEGIN');
 
+    const findRes = await client.query(
+      'SELECT * FROM activos WHERE id::text = $1 OR LOWER(placa) = LOWER($1) LIMIT 1 FOR UPDATE',
+      [paramId]
+    );
     if (findRes.rows.length === 0) {
+      await client.query('ROLLBACK');
       return res.status(404).json({ success: false, message: `Activo con identificador "${paramId}" no encontrado.` });
     }
-
     const activo = findRes.rows[0];
 
-    // Marcar en estado 'Baja' para preservar datos en inventario histórico
-    const updateRes = await pool.query(
-      `UPDATE activos SET estado = 'Baja', custodio = NULL, fecha_devolucion = NULL WHERE id = $1 RETURNING *`,
-      [activo.id]
+    // Salvaguarda: no borrar equipos que están en manos de alguien
+    const prestamoActivo = await client.query(
+      `SELECT id, solicitante FROM prestamos
+       WHERE LOWER(placa_activo) = LOWER($1)
+         AND fecha_devolucion_real IS NULL
+         AND LOWER(COALESCE(estado, 'activo')) NOT IN ('devuelto', 'finalizado', 'cancelado', 'rechazado')
+       LIMIT 1`,
+      [activo.placa]
     );
+    const enCampo = String(activo.estado || '').trim().toLowerCase() === 'en campo';
+    if (prestamoActivo.rows.length > 0 || enCampo) {
+      await client.query('ROLLBACK');
+      const quien = prestamoActivo.rows[0]?.solicitante || activo.custodio;
+      return res.status(409).json({
+        success: false,
+        code: 'PRESTAMO_ACTIVO',
+        message: `No se puede eliminar el activo ${activo.placa} porque está en campo${quien ? ` (custodio: ${quien})` : ''}. Registra primero la devolución y luego elimínalo.`,
+      });
+    }
 
-    const motivoBaja = req.body?.motivo || req.query?.motivo || 'Baja de activo confirmada institucionalmente';
+    const deleted = await client.query('DELETE FROM activos WHERE id = $1 RETURNING *', [activo.id]);
 
-    // Registrar obligatoriamente en historial_movimientos
-    await registrarMovimiento(pool, {
-      tipo: 'Baja',
+    await registrarEliminacion(client, {
       elemento_nombre: activo.nombre,
       placa_o_id: activo.placa,
       cantidad: activo.cantidad || 1,
-      responsable: req.body?.responsable || activo.custodio || 'Administrador',
       sede: activo.sede || 'Medellín',
-      detalles: motivoBaja
+      detalles: `Eliminación permanente de activo tecnológico (${activo.placa}). ${motivoEliminacion(req)}`,
+      ...datosResponsableEliminacion(req),
     });
 
-    res.json({
+    await client.query('COMMIT');
+    return res.json({
       success: true,
-      message: `Activo ${activo.placa} dado de baja exitosamente`,
-      data: updateRes.rows[0]
+      deletedCount: deleted.rows.length,
+      message: `Activo ${activo.placa} eliminado permanentemente`,
+      data: deleted.rows[0],
     });
   } catch (error) {
-    console.error('Error al dar de baja activo:', error.message);
-    res.status(500).json({ success: false, error: error.message });
+    await client.query('ROLLBACK').catch(() => {});
+    return responderErrorEliminacion(res, error, 'activo');
+  } finally {
+    client.release();
   }
 };
 
-router.delete('/activos/:id', requireAdminOnly, handleDeleteActivo);
-router.delete('/activos/:placa', requireAdminOnly, handleDeleteActivo);
+router.delete('/activos/:id', verifyToken, requireAdminOnly, handleDeleteActivo);
 
 // ==========================================
 // 2. CONSUMIBLES
@@ -1120,41 +1149,40 @@ router.put('/consumibles/:id', requireAdminOnly, async (req, res) => {
   }
 });
 
-// DELETE /api/consumibles/:id - Dar de baja consumible con registro de auditoría (Catálogo maestro: requiere Administrador)
-router.delete('/consumibles/:id', requireAdminOnly, async (req, res) => {
-  const { id } = req.params;
+// DELETE /api/consumibles/:id - Eliminación PERMANENTE de consumible (Catálogo maestro: requiere Administrador)
+router.delete('/consumibles/:id', verifyToken, requireAdminOnly, async (req, res) => {
+  const id = String(req.params.id || '').trim();
+  const client = await pool.connect();
   try {
-    const findRes = await pool.query('SELECT * FROM consumibles WHERE LOWER(id) = LOWER($1)', [id.trim()]);
-    if (findRes.rows.length === 0) {
+    await client.query('BEGIN');
+    const deleted = await client.query('DELETE FROM consumibles WHERE LOWER(id) = LOWER($1) RETURNING *', [id]);
+    if (deleted.rows.length === 0) {
+      await client.query('ROLLBACK');
       return res.status(404).json({ success: false, message: `Consumible con ID "${id}" no encontrado.` });
     }
+    const cons = deleted.rows[0];
 
-    const cons = findRes.rows[0];
-    const updateRes = await pool.query(
-      `UPDATE consumibles SET estado = 'Baja', disponible = 0 WHERE LOWER(id) = LOWER($1) RETURNING *`,
-      [id.trim()]
-    );
-
-    const motivoBaja = req.body?.motivo || req.query?.motivo || 'Baja de consumible confirmada';
-
-    await registrarMovimiento(pool, {
-      tipo: 'Baja',
-      elemento_nombre: cons.material,
+    await registrarEliminacion(client, {
+      elemento_nombre: cons.material || cons.id,
       placa_o_id: cons.id,
-      cantidad: cons.disponible || 1,
-      responsable: req.body?.responsable || 'Bodega Central',
+      cantidad: Math.max(1, Number(cons.disponible) || 1),
       sede: cons.ubicacion || 'Medellín',
-      detalles: motivoBaja
+      detalles: `Eliminación permanente de consumible (${cons.id}) — Unidades registradas: ${Number(cons.disponible) || 0}. ${motivoEliminacion(req)}`,
+      ...datosResponsableEliminacion(req),
     });
 
-    res.json({
+    await client.query('COMMIT');
+    return res.json({
       success: true,
-      message: `Consumible ${cons.id} dado de baja exitosamente`,
-      data: updateRes.rows[0]
+      deletedCount: deleted.rows.length,
+      message: `Consumible ${cons.id} eliminado permanentemente`,
+      data: cons,
     });
   } catch (error) {
-    console.error('Error al dar de baja consumible:', error.message);
-    res.status(500).json({ success: false, error: error.message });
+    await client.query('ROLLBACK').catch(() => {});
+    return responderErrorEliminacion(res, error, 'consumible');
+  } finally {
+    client.release();
   }
 });
 
@@ -3568,41 +3596,40 @@ const handleUpdatePapeleria = async (req, res) => {
   }
 };
 
-// DELETE /api/papeleria/:id - Dar de baja insumo de papelería con trazabilidad (Catálogo maestro: requiere Administrador)
-router.delete('/papeleria/:id', requireAdminOnly, async (req, res) => {
-  const { id } = req.params;
+// DELETE /api/papeleria/:id - Eliminación PERMANENTE de insumo de papelería (Catálogo maestro: requiere Administrador)
+router.delete('/papeleria/:id', verifyToken, requireAdminOnly, async (req, res) => {
+  const id = String(req.params.id || '').trim();
+  const client = await pool.connect();
   try {
-    const findRes = await pool.query('SELECT * FROM papeleria WHERE LOWER(id) = LOWER($1)', [id.trim()]);
-    if (findRes.rows.length === 0) {
+    await client.query('BEGIN');
+    const deleted = await client.query('DELETE FROM papeleria WHERE LOWER(id) = LOWER($1) RETURNING *', [id]);
+    if (deleted.rows.length === 0) {
+      await client.query('ROLLBACK');
       return res.status(404).json({ success: false, message: `Insumo con código "${id}" no encontrado en papelería.` });
     }
+    const insumo = deleted.rows[0];
 
-    const insumo = findRes.rows[0];
-    const updateRes = await pool.query(
-      `UPDATE papeleria SET estado = 'Baja', disponible = 0, updated_at = NOW() WHERE LOWER(id) = LOWER($1) RETURNING *`,
-      [id.trim()]
-    );
-
-    const motivoBaja = req.body?.motivo || req.query?.motivo || 'Baja de papelería confirmada';
-
-    await registrarMovimiento(pool, {
-      tipo: 'Baja',
-      elemento_nombre: insumo.material,
+    await registrarEliminacion(client, {
+      elemento_nombre: insumo.material || insumo.id,
       placa_o_id: insumo.id,
-      cantidad: insumo.disponible || 1,
-      responsable: req.body?.responsable || insumo.responsable || 'Bodega Central',
+      cantidad: Math.max(1, Number(insumo.disponible) || 1),
       sede: insumo.sede || 'Oficina FMO',
-      detalles: motivoBaja
+      detalles: `Eliminación permanente de insumo de papelería (${insumo.id}) — Unidades registradas: ${Number(insumo.disponible) || 0}. ${motivoEliminacion(req)}`,
+      ...datosResponsableEliminacion(req),
     });
 
-    res.json({
+    await client.query('COMMIT');
+    return res.json({
       success: true,
-      message: `Insumo ${insumo.id} dado de baja exitosamente`,
-      data: updateRes.rows[0]
+      deletedCount: deleted.rows.length,
+      message: `Insumo ${insumo.id} eliminado permanentemente`,
+      data: insumo,
     });
   } catch (error) {
-    console.error('Error al dar de baja papelería:', error.message);
-    res.status(500).json({ success: false, error: error.message });
+    await client.query('ROLLBACK').catch(() => {});
+    return responderErrorEliminacion(res, error, 'insumo de papelería');
+  } finally {
+    client.release();
   }
 });
 

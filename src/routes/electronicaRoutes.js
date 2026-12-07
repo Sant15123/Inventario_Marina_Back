@@ -8,6 +8,9 @@ import {
   deleteElectronica,
 } from '../controllers/electronicaController.js';
 
+import { verifyToken } from '../middleware/verifyToken.js';
+import { requireAdminOnly } from '../middleware/roles.js';
+
 const router = express.Router();
 
 // GET /api/equipos-electronica/siguiente-placa (debe ir antes de /:id)
@@ -26,6 +29,7 @@ router.post('/', createElectronica);
 router.put('/:id', updateElectronica);
 
 // DELETE /api/equipos-electronica/:id
-router.delete('/:id', deleteElectronica);
+// Eliminación permanente: solo Administrador con sesión válida
+router.delete('/:id', verifyToken, requireAdminOnly, deleteElectronica);
 
 export default router;
