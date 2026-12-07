@@ -1,7 +1,7 @@
 import bcrypt from 'bcrypt';
 import { supabase, supabaseAdmin } from '../config/supabase.js';
 import { pool } from '../db.js';
-import { generateToken } from '../middleware/verifyToken.js';
+import { generateToken, generateSupabaseToken } from '../middleware/verifyToken.js';
 
 /**
  * POST /api/auth/login
@@ -100,6 +100,7 @@ export const login = async (req, res) => {
     };
 
     const token = generateToken(tokenPayload);
+    const supabase_token = generateSupabaseToken(tokenPayload);
 
     const usuarioRespuesta = { ...tokenPayload };
     delete usuarioRespuesta.password;
@@ -108,6 +109,7 @@ export const login = async (req, res) => {
       success: true,
       message: 'Inicio de sesión exitoso',
       token,
+      supabase_token,
       usuario: usuarioRespuesta
     });
   } catch (error) {
@@ -363,10 +365,12 @@ export const refreshToken = async (req, res) => {
     };
 
     const token = generateToken(tokenPayload);
+    const supabase_token = generateSupabaseToken(tokenPayload);
     return res.status(200).json({
       success: true,
       message: 'Sesión renovada',
       token,
+      supabase_token,
       usuario: tokenPayload
     });
   } catch (error) {

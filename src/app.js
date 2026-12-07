@@ -14,6 +14,8 @@ import dashboardRoutes from './routes/dashboard.routes.js';
 import mobiliarioRoutes from './routes/mobiliarioRoutes.js';
 import electronicaRoutes from './routes/electronicaRoutes.js';
 import solicitudesCompraRoutes from './routes/solicitudesCompra.routes.js';
+import { requireSession } from './middleware/requireSession.js';
+import { getEstadoTokenSupabase } from './middleware/verifyToken.js';
 
 dotenv.config();
 
@@ -33,11 +35,19 @@ app.get('/health', (req, res) => {
 });
 
 app.get('/api/health', (req, res) => {
-  res.json({ status: 'OK', timestamp: new Date().toISOString() });
+  res.json({
+    status: 'OK',
+    timestamp: new Date().toISOString(),
+    // 'ok' = el servidor emite tokens de Supabase válidos (requisito para activar las reglas RLS)
+    supabase_token: getEstadoTokenSupabase(),
+  });
 });
 
 // Rutas de autenticación (/api/auth)
 app.use('/api/auth', authRoutes);
+
+// A partir de aquí toda la API exige sesión válida (salvo la ficha pública del QR)
+app.use('/api', requireSession);
 
 // Rutas de dashboard y KPIs (/api/dashboard)
 app.use('/api/dashboard', dashboardRoutes);

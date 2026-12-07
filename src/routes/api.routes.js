@@ -426,7 +426,40 @@ const buscarElementoMultimodulo = async (paramId) => {
     return { tipo: 'ROBOTICA', item: conRes.rows[0] };
   }
 
+  // Paso 5: Equipos de Electrónica (ELECTRONICA)
+  try {
+    const eleRes = await pool.query(
+      isUuid
+        ? 'SELECT * FROM equipos_electronica WHERE id = $1::uuid OR LOWER(placa) = LOWER($2) LIMIT 1'
+        : 'SELECT * FROM equipos_electronica WHERE LOWER(placa) = LOWER($1) LIMIT 1',
+      isUuid ? [cleanId, cleanId] : [cleanId]
+    );
+    if (eleRes.rows && eleRes.rows.length > 0) {
+      return { tipo: 'ELECTRONICA', item: eleRes.rows[0] };
+    }
+  } catch (eleErr) {
+    console.warn('Aviso: búsqueda en equipos_electronica no disponible:', eleErr.message);
+  }
+
   return null;
+};
+
+// Campos que se pueden mostrar a cualquier persona que escanee el código QR.
+// Se excluyen observaciones, claves, documentos, correos, teléfonos, valores y datos internos.
+const CAMPOS_PUBLICOS_QR = [
+  'id', 'placa', 'codigo', 'nombre', 'material', 'categoria', 'subcategoria', 'tipo', 'tipo_equipo',
+  'marca', 'modelo', 'serial', 'estado', 'condicion', 'sede', 'ubicacion', 'ubicacion_fisica',
+  'cantidad', 'disponible', 'unidad', 'unidad_medida', 'descripcion', 'caracteristicas',
+  'programa', 'programa_fmo', 'proyecto', 'area_asignada', 'imagen', 'imagen_url', 'foto', 'foto_url',
+  'custodio', 'responsable', 'fecha_adquisicion', 'created_at', 'updated_at'
+];
+
+const sanitizarItemPublico = (item = {}) => {
+  const limpio = {};
+  for (const campo of CAMPOS_PUBLICOS_QR) {
+    if (item[campo] !== undefined) limpio[campo] = item[campo];
+  }
+  return limpio;
 };
 
 // GET /api/activos/publico/:id - Consulta Pública Multimódulo para Códigos QR
@@ -442,10 +475,41 @@ router.get('/activos/publico/:id', async (req, res, next) => {
       });
     }
 
+    const item = sanitizarItemPublico(resultado.item);
+
+    // Préstamo vigente (solo datos básicos: a cargo de quién está y hasta cuándo)
+    const placaRef = resultado.item.placa || resultado.item.id;
+    if (placaRef) {
+      try {
+        const prestRes = await pool.query(
+          `SELECT solicitante, sede, fecha_salida, fecha_devolucion_esperada, estado
+           FROM prestamos
+           WHERE LOWER(placa_activo) = LOWER($1)
+             AND fecha_devolucion_real IS NULL
+             AND LOWER(COALESCE(estado, 'activo')) NOT IN ('devuelto', 'finalizado', 'cancelado', 'rechazado')
+           ORDER BY fecha_salida DESC NULLS LAST
+           LIMIT 1`,
+          [String(placaRef)]
+        );
+        if (prestRes.rows.length > 0) {
+          const p = prestRes.rows[0];
+          item.prestamo_activo = {
+            responsable: p.solicitante,
+            sede: p.sede,
+            fecha_salida: p.fecha_salida,
+            fecha_devolucion_esperada: p.fecha_devolucion_esperada,
+            estado: p.estado,
+          };
+        }
+      } catch (prestErr) {
+        console.warn('Aviso: no se pudo consultar el préstamo vigente para la ficha pública:', prestErr.message);
+      }
+    }
+
     return res.status(200).json({
       success: true,
       tipo: resultado.tipo,
-      item: resultado.item
+      item
     });
   } catch (error) {
     console.error('Error en consulta pública multimódulo:', error.message);

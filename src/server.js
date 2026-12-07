@@ -3,8 +3,18 @@ dotenv.config();
 
 import app from './app.js';
 import { initDb } from './db.js';
+import { comprobarSecretoSupabase, getEstadoTokenSupabase } from './middleware/verifyToken.js';
 
 const PORT = process.env.PORT || 3000;
+
+// Verificar el secreto de Supabase (reintenta cada 5 minutos si no hubo conexión)
+const verificarSupabase = async () => {
+  await comprobarSecretoSupabase();
+  if (getEstadoTokenSupabase() === 'sin_conexion') {
+    setTimeout(verificarSupabase, 5 * 60 * 1000).unref();
+  }
+};
+verificarSupabase();
 
 // Inicializar tablas de PostgreSQL al arrancar el servidor
 initDb().catch((err) => {

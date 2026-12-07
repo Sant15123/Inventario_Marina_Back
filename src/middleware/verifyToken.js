@@ -175,5 +175,85 @@ export function generateToken(payload, expiresInSeconds = DEFAULT_EXPIRES_SECOND
   return `${headerB64}.${payloadB64}.${sign(`${headerB64}.${payloadB64}`, secret)}`;
 }
 
+// ---------------------------------------------------------------------
+// Token para Supabase (consultas directas de la página bajo reglas RLS)
+// ---------------------------------------------------------------------
+const getSupabaseJwtSecret = () =>
+  process.env.SUPABASE_JWT_SECRET || (process.env.NODE_ENV === 'test' ? 'siga-fmo-test-supabase-secret' : '');
+
+// Estado de la comprobación del secreto contra Supabase:
+// 'sin_configurar' | 'pendiente' | 'ok' | 'invalido' | 'sin_conexion'
+let estadoTokenSupabase = getSupabaseJwtSecret() ? 'pendiente' : 'sin_configurar';
+if (process.env.NODE_ENV === 'test') estadoTokenSupabase = 'ok';
+
+export const getEstadoTokenSupabase = () => estadoTokenSupabase;
+
+const firmarTokenSupabase = (payload, expiresInSeconds, secret) => {
+  const now = Math.floor(Date.now() / 1000);
+  const claims = {
+    aud: 'authenticated',
+    role: 'authenticated',
+    iss: 'siga-fmo',
+    sub: String(payload.id || ''),
+    email: payload.email ? String(payload.email).trim().toLowerCase() : '',
+    app_rol: payload.rol ? String(payload.rol).toLowerCase().trim() : 'usuario',
+    iat: now,
+    exp: now + expiresInSeconds
+  };
+  const headerB64 = base64UrlJson({ alg: 'HS256', typ: 'JWT' });
+  const payloadB64 = base64UrlJson(claims);
+  return `${headerB64}.${payloadB64}.${sign(`${headerB64}.${payloadB64}`, secret)}`;
+};
+
+/**
+ * Emite el token para que la página consulte Supabase directamente como usuario autenticado.
+ * Se firma con el "JWT Secret" del proyecto Supabase (variable SUPABASE_JWT_SECRET) y lleva:
+ *   role = 'authenticated' (las reglas RLS bloquean al rol anónimo)
+ *   app_rol = rol de SIGA (las reglas RLS lo usan, p. ej. solo Administrador puede borrar)
+ * Devuelve null si el secreto no está configurado o Supabase no lo aceptó: así la página
+ * nunca envía un token que Supabase rechazaría (lo que cerraría la sesión de todos).
+ */
+export function generateSupabaseToken(payload, expiresInSeconds = DEFAULT_EXPIRES_SECONDS) {
+  const secret = getSupabaseJwtSecret();
+  if (!secret || estadoTokenSupabase !== 'ok') return null;
+  return firmarTokenSupabase(payload, expiresInSeconds, secret);
+}
+
+/**
+ * Comprueba contra Supabase que el secreto es el correcto (una petición de prueba a la API REST).
+ * Se ejecuta al arrancar el servidor y se reintenta si no hubo conexión.
+ */
+export async function comprobarSecretoSupabase() {
+  const secret = getSupabaseJwtSecret();
+  if (!secret) {
+    estadoTokenSupabase = 'sin_configurar';
+    console.warn('⚠️ SUPABASE_JWT_SECRET no está configurada: la página consultará Supabase como anónima.');
+    return estadoTokenSupabase;
+  }
+
+  const url = (process.env.SUPABASE_URL || 'https://maaggiefwtdtwhzmazau.supabase.co').replace(/\/$/, '');
+  const apikey = process.env.SUPABASE_ANON_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY || '';
+  const tokenPrueba = firmarTokenSupabase({ id: '00000000-0000-0000-0000-000000000000', rol: 'usuario' }, 60, secret);
+
+  try {
+    // 401 = Supabase rechazó la firma; 200/403 = la firma es válida (403 solo indica falta de permiso)
+    const res = await fetch(`${url}/rest/v1/perfiles?select=id&limit=1`, {
+      headers: { apikey, Authorization: `Bearer ${tokenPrueba}` },
+      signal: AbortSignal.timeout(10000),
+    });
+    if (res.status === 401) {
+      estadoTokenSupabase = 'invalido';
+      console.error('❌ SUPABASE_JWT_SECRET no coincide con el JWT Secret del proyecto Supabase: no se emitirán tokens de Supabase.');
+    } else {
+      estadoTokenSupabase = 'ok';
+      console.log('✅ SUPABASE_JWT_SECRET verificado con Supabase.');
+    }
+  } catch (err) {
+    estadoTokenSupabase = 'sin_conexion';
+    console.warn('⚠️ No se pudo verificar SUPABASE_JWT_SECRET con Supabase (se reintentará):', err.message);
+  }
+  return estadoTokenSupabase;
+}
+
 export const verificarAutenticacion = verifyToken;
 export default verifyToken;
