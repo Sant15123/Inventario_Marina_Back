@@ -166,6 +166,7 @@ export function generateToken(payload, expiresInSeconds = DEFAULT_EXPIRES_SECOND
     cargo: payload.cargo || 'Funcionario FMO',
     avatar_url: payload.avatar_url || null,
     proyectos_asignados: Array.isArray(payload.proyectos_asignados) ? payload.proyectos_asignados : [],
+    ...(payload.debe_cambiar_password ? { debe_cambiar_password: true } : {}),
     iat: now,
     exp: now + expiresInSeconds
   };

@@ -240,6 +240,7 @@ export const initDb = async () => {
 
       ALTER TABLE perfiles ADD COLUMN IF NOT EXISTS cargo VARCHAR(150);
       ALTER TABLE perfiles ADD COLUMN IF NOT EXISTS password VARCHAR(255);
+      ALTER TABLE perfiles ADD COLUMN IF NOT EXISTS debe_cambiar_password BOOLEAN DEFAULT false;
       ALTER TABLE historial_movimientos ADD COLUMN IF NOT EXISTS documento_responsable VARCHAR(50);
 
       CREATE TABLE IF NOT EXISTS solicitudes_compra (

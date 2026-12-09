@@ -25,7 +25,18 @@ export function requireSession(req, res, next) {
     return next();
   }
 
-  if (getVerifiedUser(req)) return next();
+  const user = getVerifiedUser(req);
+  if (user) {
+    // Contraseña inicial o genérica pendiente de cambio: no se permite usar el sistema
+    if (user.debe_cambiar_password) {
+      return res.status(403).json({
+        success: false,
+        code: 'DEBE_CAMBIAR_PASSWORD',
+        error: 'Debes cambiar tu contraseña antes de continuar.'
+      });
+    }
+    return next();
+  }
 
   return res.status(401).json({
     success: false,

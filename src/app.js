@@ -16,6 +16,7 @@ import electronicaRoutes from './routes/electronicaRoutes.js';
 import solicitudesCompraRoutes from './routes/solicitudesCompra.routes.js';
 import { requireSession } from './middleware/requireSession.js';
 import { getEstadoTokenSupabase } from './middleware/verifyToken.js';
+import { exigeCambioPassword } from './services/passwordPolicy.js';
 
 dotenv.config();
 
@@ -40,6 +41,8 @@ app.get('/api/health', (req, res) => {
     timestamp: new Date().toISOString(),
     // 'ok' = el servidor emite tokens de Supabase válidos (requisito para activar las reglas RLS)
     supabase_token: getEstadoTokenSupabase(),
+    // true = se exige cambiar contraseñas iniciales o genéricas al iniciar sesión
+    exigir_cambio_password: exigeCambioPassword(),
   });
 });
 

@@ -2,6 +2,7 @@ import bcrypt from 'bcrypt';
 import { supabase, supabaseAdmin } from '../config/supabase.js';
 import { pool } from '../db.js';
 import { generateToken, generateSupabaseToken } from '../middleware/verifyToken.js';
+import { esContrasenaGenerica, esDocumentoProtegido, exigeCambioPassword } from '../services/passwordPolicy.js';
 
 /**
  * POST /api/auth/login
@@ -24,7 +25,7 @@ export const login = async (req, res) => {
 
     // 1. Buscar al usuario en public.perfiles por email o documento normalizado a minúsculas
     const query = `
-      SELECT id, documento, nombre_completo, telefono, email, rol, sede, cargo, activo, avatar_url, proyectos_asignados, password
+      SELECT *
       FROM perfiles
       WHERE LOWER(TRIM(email)) = $1 OR LOWER(TRIM(documento)) = $1
       LIMIT 1;
@@ -85,6 +86,20 @@ export const login = async (req, res) => {
       });
     }
 
+    // 2b. ¿Debe cambiar la contraseña? (marcada por un administrador o es una clave genérica/por defecto)
+    // (Solo si está activado con EXIGIR_CAMBIO_PASSWORD=true en el servidor)
+    let debeCambiarPassword = false;
+    if (exigeCambioPassword() && !esDocumentoProtegido(perfil)) {
+      debeCambiarPassword = perfil.debe_cambiar_password === true || esContrasenaGenerica(passwordIngresada, perfil);
+      if (debeCambiarPassword && perfil.debe_cambiar_password !== true) {
+        try {
+          await pool.query('UPDATE perfiles SET debe_cambiar_password = true WHERE id = $1', [perfil.id]);
+        } catch (flagErr) {
+          console.warn('No se pudo marcar debe_cambiar_password:', flagErr.message);
+        }
+      }
+    }
+
     // 3. Emitir el token de sesión con sus datos y su rol real guardado en la base de datos (excluyendo password)
     const tokenPayload = {
       id: perfil.id,
@@ -96,11 +111,13 @@ export const login = async (req, res) => {
       sede: perfil.sede || 'Medellín',
       cargo: perfil.cargo || 'Funcionario FMO',
       avatar_url: perfil.avatar_url || null,
-      proyectos_asignados: perfil.proyectos_asignados || []
+      proyectos_asignados: perfil.proyectos_asignados || [],
+      debe_cambiar_password: debeCambiarPassword
     };
 
     const token = generateToken(tokenPayload);
-    const supabase_token = generateSupabaseToken(tokenPayload);
+    // Mientras la contraseña no se cambie, no se entrega acceso directo a Supabase
+    const supabase_token = debeCambiarPassword ? null : generateSupabaseToken(tokenPayload);
 
     const usuarioRespuesta = { ...tokenPayload };
     delete usuarioRespuesta.password;
@@ -193,6 +210,15 @@ export const cambiarPassword = async (req, res) => {
       });
     }
 
+    // La nueva contraseña no puede ser genérica (fmo2026, admin123, su documento, etc.)
+    if (esContrasenaGenerica(nueva_password, perfil)) {
+      return res.status(400).json({
+        success: false,
+        message: 'La nueva contraseña es demasiado común o coincide con tu documento o correo. Elige una diferente.',
+        error: 'La nueva contraseña es demasiado común o coincide con tu documento o correo.'
+      });
+    }
+
     // 2. Validar que await bcrypt.compare(password_actual, perfil.password) sea verdadero
     let passwordValida = false;
     if (perfil.password) {
@@ -257,7 +283,7 @@ export const cambiarPassword = async (req, res) => {
     }
 
     // 5. Actualizar la columna password directamente en la tabla relacional public.perfiles
-    await pool.query('UPDATE perfiles SET password = $1, updated_at = NOW() WHERE id = $2', [nuevoHash, perfil.id]);
+    await pool.query('UPDATE perfiles SET password = $1, debe_cambiar_password = false, updated_at = NOW() WHERE id = $2', [nuevoHash, perfil.id]);
 
     try {
       await supabase
@@ -288,10 +314,37 @@ export const cambiarPassword = async (req, res) => {
       console.warn('No se pudo registrar en historial:', histError.message);
     }
 
+    // Sesión nueva sin la marca de cambio pendiente (y con acceso a Supabase)
+    let sesionNueva = {};
+    try {
+      const actual = (await pool.query('SELECT * FROM perfiles WHERE id = $1', [perfil.id])).rows[0] || perfil;
+      const payloadNuevo = {
+        id: actual.id,
+        documento: actual.documento,
+        nombre: actual.nombre_completo,
+        nombre_completo: actual.nombre_completo,
+        email: actual.email,
+        rol: actual.rol,
+        sede: actual.sede || 'Medellín',
+        cargo: actual.cargo || 'Funcionario FMO',
+        avatar_url: actual.avatar_url || null,
+        proyectos_asignados: actual.proyectos_asignados || [],
+        debe_cambiar_password: false
+      };
+      sesionNueva = {
+        token: generateToken(payloadNuevo),
+        supabase_token: generateSupabaseToken(payloadNuevo),
+        usuario: payloadNuevo
+      };
+    } catch (sesErr) {
+      console.warn('No se pudo emitir la sesión nueva tras cambiar la contraseña:', sesErr.message);
+    }
+
     return res.status(200).json({
       success: true,
       message: '¡Contraseña actualizada exitosamente!',
-      mensaje: 'Contraseña actualizada exitosamente'
+      mensaje: 'Contraseña actualizada exitosamente',
+      ...sesionNueva
     });
   } catch (error) {
     console.error('Error en /api/auth/cambiar-password:', error);
@@ -361,11 +414,12 @@ export const refreshToken = async (req, res) => {
       sede: perfil.sede || 'Medellín',
       cargo: perfil.cargo || 'Funcionario FMO',
       avatar_url: perfil.avatar_url || null,
-      proyectos_asignados: Array.isArray(proyectos) ? proyectos : []
+      proyectos_asignados: Array.isArray(proyectos) ? proyectos : [],
+      debe_cambiar_password: exigeCambioPassword() && perfil.debe_cambiar_password === true && !esDocumentoProtegido(perfil)
     };
 
     const token = generateToken(tokenPayload);
-    const supabase_token = generateSupabaseToken(tokenPayload);
+    const supabase_token = tokenPayload.debe_cambiar_password ? null : generateSupabaseToken(tokenPayload);
     return res.status(200).json({
       success: true,
       message: 'Sesión renovada',

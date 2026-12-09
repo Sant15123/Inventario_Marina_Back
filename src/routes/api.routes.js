@@ -2923,7 +2923,8 @@ router.post('/usuarios', requireAdminOnly, async (req, res) => {
 
     // Asegurar que el hash y proyectos_asignados queden también en postgres pool
     try {
-      await pool.query('UPDATE perfiles SET password = $1, proyectos_asignados = $2 WHERE id = $3', [passwordHash, cleanProyectosAsignados, perfilData.id]);
+      // La contraseña la puso el Administrador: la persona deberá cambiarla en su primer ingreso
+      await pool.query('UPDATE perfiles SET password = $1, proyectos_asignados = $2, debe_cambiar_password = true WHERE id = $3', [passwordHash, cleanProyectosAsignados, perfilData.id]);
     } catch {
       // Continuar
     }
@@ -3053,6 +3054,11 @@ router.put('/usuarios/:id', requireAdminOnly, async (req, res) => {
     // CRÍTICO: Bajo ninguna circunstancia actualizar la columna password si viene vacía o no fue enviada
     if (hasValidPassword && passwordHash) {
       addField('password', passwordHash);
+      // Contraseña asignada por un Administrador a otra persona: deberá cambiarla al entrar
+      const editaSuPropioPerfil = req.user && (String(req.user.id) === String(id) || String(req.user.documento || '') === String(id));
+      if (!editaSuPropioPerfil) {
+        addField('debe_cambiar_password', true);
+      }
     }
 
     updates.push(`updated_at = NOW()`);
