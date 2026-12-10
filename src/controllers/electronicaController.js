@@ -6,6 +6,7 @@ import {
   registrarEliminacion,
   responderErrorEliminacion,
 } from '../services/eliminacion.service.js';
+import { limpiarImagenDeItem, limpiarImagenReemplazada } from '../services/inventarioImagenes.service.js';
 
 /**
  * GET /api/equipos-electronica
@@ -170,6 +171,9 @@ export const updateElectronica = async (req, res) => {
     }
 
     const updated = await ElectronicaModel.update(existente.id, req.body || {});
+    if (updated && req.body?.imagen_url !== undefined) {
+      limpiarImagenReemplazada(existente.imagen_url, updated.imagen_url);
+    }
     return res.status(200).json({
       success: true,
       message: 'Equipo de electrónica actualizado exitosamente',
@@ -215,6 +219,7 @@ export const deleteElectronica = async (req, res) => {
     });
 
     await client.query('COMMIT');
+    limpiarImagenDeItem(eliminado);
     return res.status(200).json({
       success: true,
       deletedCount: 1,

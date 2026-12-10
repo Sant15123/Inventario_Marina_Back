@@ -1,4 +1,5 @@
 import { pool } from '../db.js';
+import { normalizarImagenUrl } from '../services/inventarioImagenes.service.js';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -26,6 +27,7 @@ export const ElectronicaModel = {
         fecha_adquisicion,
         valor_estimado,
         observaciones,
+        imagen_url,
         created_at,
         updated_at
       FROM equipos_electronica
@@ -153,6 +155,7 @@ export const ElectronicaModel = {
       fecha_adquisicion = null,
       valor_estimado = 0,
       observaciones = '',
+      imagen_url = null,
     } = data;
 
     const query = `
@@ -173,6 +176,7 @@ export const ElectronicaModel = {
         fecha_adquisicion,
         valor_estimado,
         observaciones,
+        imagen_url,
         updated_at
       )
       VALUES (
@@ -180,6 +184,7 @@ export const ElectronicaModel = {
         COALESCE($14::date, CURRENT_DATE),
         COALESCE($15::numeric, 0),
         $16,
+        $17,
         NOW()
       )
       RETURNING *
@@ -202,6 +207,7 @@ export const ElectronicaModel = {
       fecha_adquisicion || null,
       valor_estimado !== undefined && valor_estimado !== null && valor_estimado !== '' ? Number(valor_estimado) || 0 : 0,
       observaciones ? String(observaciones).trim() : '',
+      normalizarImagenUrl(imagen_url) || null,
     ];
 
     const result = await pool.query(query, values);
@@ -234,11 +240,16 @@ export const ElectronicaModel = {
       'fecha_adquisicion',
       'valor_estimado',
       'observaciones',
+      'imagen_url',
     ];
 
     allowed.forEach((key) => {
       if (data[key] !== undefined) {
         let val = data[key];
+        if (key === 'imagen_url') {
+          val = normalizarImagenUrl(val);
+          if (val === undefined) return;
+        }
         if (key === 'cantidad') {
           val = Math.max(1, parseInt(val, 10) || 1);
         } else if (key === 'fecha_adquisicion' && val === '') {

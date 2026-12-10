@@ -14,6 +14,7 @@ import dashboardRoutes from './routes/dashboard.routes.js';
 import mobiliarioRoutes from './routes/mobiliarioRoutes.js';
 import electronicaRoutes from './routes/electronicaRoutes.js';
 import solicitudesCompraRoutes from './routes/solicitudesCompra.routes.js';
+import inventarioImagenesRoutes from './routes/inventarioImagenes.routes.js';
 import { requireSession } from './middleware/requireSession.js';
 import { getEstadoTokenSupabase } from './middleware/verifyToken.js';
 import { exigeCambioPassword } from './services/passwordPolicy.js';
@@ -60,6 +61,9 @@ app.use('/api/mobiliario', mobiliarioRoutes);
 
 // Rutas de equipos de electrónica (/api/equipos-electronica)
 app.use('/api/equipos-electronica', electronicaRoutes);
+
+// Fotos principales de los ítems (/api/inventario/imagen)
+app.use('/api/inventario', inventarioImagenesRoutes);
 
 // Rutas de gestión de compras (/api/solicitudes-compra)
 app.use('/api/solicitudes-compra', solicitudesCompraRoutes);

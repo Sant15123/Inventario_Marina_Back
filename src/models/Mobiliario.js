@@ -1,4 +1,5 @@
 import { pool } from '../db.js';
+import { normalizarImagenUrl } from '../services/inventarioImagenes.service.js';
 
 export const MobiliarioModel = {
   /**
@@ -21,6 +22,7 @@ export const MobiliarioModel = {
         fecha_adquisicion,
         proveedor_origen,
         observaciones,
+        imagen_url,
         created_at,
         updated_at
       FROM mobiliario
@@ -131,7 +133,8 @@ export const MobiliarioModel = {
       cantidad = 1,
       fecha_adquisicion = null,
       proveedor_origen = null,
-      observaciones = null
+      observaciones = null,
+      imagen_url = null
     } = data;
 
     const query = `
@@ -149,9 +152,10 @@ export const MobiliarioModel = {
         fecha_adquisicion,
         proveedor_origen,
         observaciones,
+        imagen_url,
         updated_at
       )
-      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, COALESCE($11::date, CURRENT_DATE), $12, $13, NOW())
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, COALESCE($11::date, CURRENT_DATE), $12, $13, $14, NOW())
       RETURNING *
     `;
 
@@ -168,7 +172,8 @@ export const MobiliarioModel = {
       parseInt(cantidad, 10) || 1,
       fecha_adquisicion || null,
       proveedor_origen ? proveedor_origen.trim() : null,
-      observaciones ? observaciones.trim() : null
+      observaciones ? observaciones.trim() : null,
+      normalizarImagenUrl(imagen_url) || null
     ];
 
     const result = await pool.query(query, values);
@@ -195,11 +200,19 @@ export const MobiliarioModel = {
       'cantidad',
       'fecha_adquisicion',
       'proveedor_origen',
-      'observaciones'
+      'observaciones',
+      'imagen_url'
     ];
 
     allowed.forEach((key) => {
       if (data[key] !== undefined) {
+        if (key === 'imagen_url') {
+          const imagen = normalizarImagenUrl(data[key]);
+          if (imagen === undefined) return;
+          values.push(imagen);
+          fields.push(`${key} = $${values.length}`);
+          return;
+        }
         values.push(data[key]);
         fields.push(`${key} = $${values.length}`);
       }

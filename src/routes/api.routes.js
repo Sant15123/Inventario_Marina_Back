@@ -7,6 +7,11 @@ import {
   registrarEliminacion,
   responderErrorEliminacion,
 } from '../services/eliminacion.service.js';
+import {
+  limpiarImagenDeItem,
+  limpiarImagenReemplazada,
+  normalizarImagenUrl,
+} from '../services/inventarioImagenes.service.js';
 import bcrypt from 'bcrypt';
 import { supabase, supabaseAdmin } from '../config/supabase.js';
 import { verifyToken, getVerifiedUser } from '../middleware/verifyToken.js';
@@ -583,7 +588,8 @@ router.post('/activos', requireAdminOnly, async (req, res, next) => {
       claves_otros = null,
       observaciones = null,
       custodio_documento = null,
-      usuario_id = null
+      usuario_id = null,
+      imagen_url = null
     } = req.body;
 
     if (!placa || !nombre) {
@@ -607,14 +613,14 @@ router.post('/activos', requireAdminOnly, async (req, res, next) => {
         ubicacion_estante, tipo_inventario, categoria, condicion, area, ubicacion, cantidad,
         descripcion, caracteristica_1, caracteristica_2, caracteristica_3, responsable,
         proveedor, valor_compra, valor_total, fecha_compra, fecha_vencimiento_garantia,
-        claves_otros, observaciones, custodio_documento, usuario_id
+        claves_otros, observaciones, custodio_documento, usuario_id, imagen_url
        )
        VALUES (
         $1, $2, $3, $4, $5, $6, $7, $8, $9,
         $10, $11, $12, $13, $14, $15, $16,
         $17, $18, $19, $20, $21,
         $22, $23, $24, $25, $26,
-        $27, $28, $29, $30
+        $27, $28, $29, $30, $31
        )
        RETURNING *`,
       [
@@ -647,7 +653,8 @@ router.post('/activos', requireAdminOnly, async (req, res, next) => {
         claves_otros || null,
         observaciones || null,
         custodio_documento || null,
-        usuario_id || null
+        usuario_id || null,
+        normalizarImagenUrl(imagen_url) || null
       ]
     );
 
@@ -721,7 +728,8 @@ const handleUpdateActivo = async (req, res, next) => {
       ubicacion_estante,
       tipo_inventario,
       custodio_documento,
-      usuario_id
+      usuario_id,
+      imagen_url
     } = req.body;
 
     const nombreFinal = nombre !== undefined ? nombre : (equipo !== undefined ? equipo : undefined);
@@ -769,6 +777,19 @@ const handleUpdateActivo = async (req, res, next) => {
     if (custodio_documento !== undefined) addField('custodio_documento', custodio_documento ? custodio_documento.trim() : null);
     if (usuario_id !== undefined) addField('usuario_id', usuario_id || null);
 
+    const imagenNueva = normalizarImagenUrl(imagen_url);
+    let imagenAnterior = null;
+    if (imagenNueva !== undefined) {
+      const prevImg = await pool.query(
+        isNumericId
+          ? 'SELECT imagen_url FROM activos WHERE id = $1 OR LOWER(placa) = LOWER($2) LIMIT 1'
+          : 'SELECT imagen_url FROM activos WHERE LOWER(placa) = LOWER($1) LIMIT 1',
+        isNumericId ? [parseInt(paramId, 10), paramId] : [paramId]
+      );
+      imagenAnterior = prevImg.rows[0]?.imagen_url || null;
+      addField('imagen_url', imagenNueva);
+    }
+
     if (updates.length === 0) {
       const currentRes = await pool.query(
         isNumericId 
@@ -805,6 +826,10 @@ const handleUpdateActivo = async (req, res, next) => {
     }
 
     const activoActualizado = result.rows[0];
+
+    if (imagenNueva !== undefined) {
+      limpiarImagenReemplazada(imagenAnterior, activoActualizado.imagen_url);
+    }
 
     try {
       const esBaja = (activoActualizado.estado || '').toLowerCase().includes('baja');
@@ -904,6 +929,7 @@ const handleDeleteActivo = async (req, res) => {
     });
 
     await client.query('COMMIT');
+    limpiarImagenDeItem(activo);
     return res.json({
       success: true,
       deletedCount: deleted.rows.length,
@@ -990,7 +1016,8 @@ router.post('/consumibles', requireAdminOnly, async (req, res, next) => {
       ubicacion_estante,
       tipo_inventario,
       tipo,
-      modulo
+      modulo,
+      imagen_url
     } = req.body;
 
     // Validación básica de requeridos
@@ -1020,8 +1047,8 @@ router.post('/consumibles', requireAdminOnly, async (req, res, next) => {
       INSERT INTO consumibles (
         id, material, categoria, disponible, minimo, ubicacion,
         descripcion, caracteristicas, estado, condicion, observaciones,
-        valor_compra, fecha_compra, fecha_vencimiento_garantia, ubicacion_estante, tipo_inventario
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+        valor_compra, fecha_compra, fecha_vencimiento_garantia, ubicacion_estante, tipo_inventario, imagen_url
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
       RETURNING *;
     `;
 
@@ -1041,7 +1068,8 @@ router.post('/consumibles', requireAdminOnly, async (req, res, next) => {
       fecha_compra || null,
       fecha_vencimiento_garantia || null,
       ubicacion_estante || null,
-      finalTipoInventario
+      finalTipoInventario,
+      normalizarImagenUrl(imagen_url) || null
     ];
 
     const result = await pool.query(query, values);
@@ -1097,11 +1125,13 @@ router.put('/consumibles/:id', requireAdminOnly, async (req, res) => {
       ubicacion_estante,
       tipo_inventario,
       tipo,
-      modulo
+      modulo,
+      imagen_url
     } = req.body;
 
     const targetId = (nuevo_id || bodyId || placa || codigo || '').trim();
     const finalId = targetId || id;
+    const imagenNueva = normalizarImagenUrl(imagen_url);
 
     // Normalizar tipo_inventario si viene categoria o tipo/modulo
     let finalTipoInventario = tipo_inventario || tipo || modulo;
@@ -1144,7 +1174,8 @@ router.put('/consumibles/:id', requireAdminOnly, async (req, res) => {
         fecha_compra = $13,
         fecha_vencimiento_garantia = $14,
         ubicacion_estante = COALESCE($15, ubicacion_estante),
-        tipo_inventario = COALESCE($16, tipo_inventario)
+        tipo_inventario = COALESCE($16, tipo_inventario),
+        imagen_url = CASE WHEN $18::boolean THEN $19 ELSE imagen_url END
       WHERE LOWER(id) = LOWER($17)
       RETURNING *;
     `;
@@ -1166,13 +1197,25 @@ router.put('/consumibles/:id', requireAdminOnly, async (req, res) => {
       fecha_vencimiento_garantia || null,
       ubicacion_estante !== undefined ? ubicacion_estante : null,
       finalTipoInventario !== undefined ? finalTipoInventario : null,
-      id
+      id,
+      imagenNueva !== undefined,
+      imagenNueva ?? null
     ];
+
+    let imagenAnterior = null;
+    if (imagenNueva !== undefined) {
+      const prevImg = await pool.query('SELECT imagen_url FROM consumibles WHERE LOWER(id) = LOWER($1) LIMIT 1', [id]);
+      imagenAnterior = prevImg.rows[0]?.imagen_url || null;
+    }
 
     const result = await pool.query(query, values);
 
     if (result.rowCount === 0) {
       return res.status(404).json({ success: false, message: 'Consumible no encontrado' });
+    }
+
+    if (imagenNueva !== undefined) {
+      limpiarImagenReemplazada(imagenAnterior, result.rows[0].imagen_url);
     }
 
     // Si se modificó la placa / id, sincronizar tablas auxiliares (entregas y préstamos)
@@ -1236,6 +1279,7 @@ router.delete('/consumibles/:id', verifyToken, requireAdminOnly, async (req, res
     });
 
     await client.query('COMMIT');
+    limpiarImagenDeItem(cons);
     return res.json({
       success: true,
       deletedCount: deleted.rows.length,
@@ -3455,7 +3499,8 @@ router.post('/papeleria', requireAdminOnly, async (req, res) => {
       condicion = 'Nuevos',
       estado = 'Bueno',
       observaciones,
-      responsable
+      responsable,
+      imagen_url
     } = req.body;
 
     if (!material || !material.trim()) {
@@ -3494,8 +3539,8 @@ router.post('/papeleria', requireAdminOnly, async (req, res) => {
     const query = `
       INSERT INTO papeleria (
         id, material, descripcion, disponible, minimo, sede,
-        ubicacion_estante, condicion, estado, observaciones, responsable
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+        ubicacion_estante, condicion, estado, observaciones, responsable, imagen_url
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
       RETURNING *;
     `;
 
@@ -3510,7 +3555,8 @@ router.post('/papeleria', requireAdminOnly, async (req, res) => {
       condicion || 'Nuevos',
       estado || 'Bueno',
       observaciones ? observaciones.trim() : null,
-      responsable ? responsable.trim() : null
+      responsable ? responsable.trim() : null,
+      normalizarImagenUrl(imagen_url) || null
     ];
 
     const result = await pool.query(query, values);
@@ -3573,11 +3619,13 @@ const handleUpdatePapeleria = async (req, res) => {
       condicion,
       estado,
       observaciones,
-      responsable
+      responsable,
+      imagen_url
     } = req.body;
 
     const targetId = (nuevo_id || bodyId || placa || codigo || '').trim();
     const finalId = targetId || id;
+    const imagenNueva = normalizarImagenUrl(imagen_url);
 
     // Si cambió la placa / código / id, verificar que no colisione con otro
     if (targetId && targetId.toLowerCase() !== id.toLowerCase()) {
@@ -3604,6 +3652,7 @@ const handleUpdatePapeleria = async (req, res) => {
         estado = COALESCE($9, estado),
         observaciones = COALESCE($10, observaciones),
         responsable = COALESCE($11, responsable),
+        imagen_url = CASE WHEN $13::boolean THEN $14 ELSE imagen_url END,
         updated_at = NOW()
       WHERE LOWER(id) = LOWER($12)
       RETURNING *;
@@ -3621,13 +3670,25 @@ const handleUpdatePapeleria = async (req, res) => {
       estado !== undefined ? estado : null,
       observaciones !== undefined ? observaciones : null,
       responsable !== undefined ? responsable : null,
-      id.trim()
+      id.trim(),
+      imagenNueva !== undefined,
+      imagenNueva ?? null
     ];
+
+    let imagenAnterior = null;
+    if (imagenNueva !== undefined) {
+      const prevImg = await pool.query('SELECT imagen_url FROM papeleria WHERE LOWER(id) = LOWER($1) LIMIT 1', [id.trim()]);
+      imagenAnterior = prevImg.rows[0]?.imagen_url || null;
+    }
 
     const result = await pool.query(query, values);
 
     if (result.rows.length === 0) {
       return res.status(404).json({ success: false, message: `Insumo con código "${id}" no encontrado para actualizar.` });
+    }
+
+    if (imagenNueva !== undefined) {
+      limpiarImagenReemplazada(imagenAnterior, result.rows[0].imagen_url);
     }
 
     if (targetId && targetId.toLowerCase() !== id.toLowerCase()) {
@@ -3689,6 +3750,7 @@ router.delete('/papeleria/:id', verifyToken, requireAdminOnly, async (req, res) 
     });
 
     await client.query('COMMIT');
+    limpiarImagenDeItem(insumo);
     return res.json({
       success: true,
       deletedCount: deleted.rows.length,

@@ -5,6 +5,7 @@ import {
   motivoEliminacion,
   registrarEliminacion,
 } from '../services/eliminacion.service.js';
+import { limpiarImagenDeItem, limpiarImagenReemplazada } from '../services/inventarioImagenes.service.js';
 
 /**
  * GET /api/mobiliario
@@ -104,7 +105,8 @@ export const createMobiliario = async (req, res) => {
       cantidad,
       fecha_adquisicion,
       proveedor_origen,
-      observaciones
+      observaciones,
+      imagen_url
     } = req.body || {};
 
     // Validar campos obligatorios
@@ -144,7 +146,8 @@ export const createMobiliario = async (req, res) => {
       cantidad,
       fecha_adquisicion,
       proveedor_origen,
-      observaciones
+      observaciones,
+      imagen_url
     });
 
     return res.status(201).json({
@@ -198,6 +201,9 @@ export const updateMobiliario = async (req, res) => {
     }
 
     const updated = await MobiliarioModel.update(existente.id, req.body);
+    if (updated && req.body?.imagen_url !== undefined) {
+      limpiarImagenReemplazada(existente.imagen_url, updated.imagen_url);
+    }
 
     return res.status(200).json({
       success: true,
@@ -238,6 +244,7 @@ export const deleteMobiliario = async (req, res) => {
     }
 
     const eliminado = await MobiliarioModel.delete(existente.id);
+    if (eliminado) limpiarImagenDeItem(eliminado);
 
     // Constancia en historial_movimientos (no bloquea la respuesta si falla)
     const client = await pool.connect();
