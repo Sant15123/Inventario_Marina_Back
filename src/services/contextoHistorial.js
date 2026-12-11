@@ -47,7 +47,9 @@ export function contextoHistorial(req, res, next) {
   const store = { req, registros: [] };
   const jsonOriginal = res.json.bind(res);
   res.json = (body) => {
+    // En respuestas de error la transacción se deshizo: esos registros ya no existen
     if (
+      res.statusCode < 400 &&
       store.registros.length > 0 &&
       body &&
       typeof body === 'object' &&
