@@ -1867,6 +1867,8 @@ router.post('/prestamos', requireOperadorOAdmin, async (req, res, next) => {
       }
 
       let prestamoInsertado;
+      // Electrónica prestada por unidades: cada unidad queda como un préstamo individual
+      const unidadesAdicionales = [];
 
       if (detectedTipo === 'consumible') {
         const consRes = await client.query(
@@ -1983,25 +1985,31 @@ router.post('/prestamos', requireOperadorOAdmin, async (req, res, next) => {
             });
           }
 
-          const prestamoRes = await client.query(
-            `INSERT INTO prestamos (
-                placa_activo, tipo_item, cantidad, solicitante, sede, motivo, fecha_salida,
-                fecha_devolucion_esperada, estado, usuario_id, custodio_documento, solicitante_documento
-              )
-              VALUES ($1, 'electronica', $2, $3, $4, $5, COALESCE($6::date, CURRENT_DATE), $7, 'Activo', $8, $9, $9)
-              RETURNING *`,
-            [
-              equipo.placa,
-              cantidadPedida,
-              finalNombreCustodio,
-              finalSede,
-              finalMotivo,
-              fecha_salida || fecha_prestamo || null,
-              finalFechaDevolucion,
-              finalUsuarioId,
-              finalCustodioDoc
-            ]
-          );
+          // Una fila por unidad para que cada una se vea y se devuelva por separado
+          const filasElectronica = [];
+          for (let u = 0; u < cantidadPedida; u += 1) {
+            const filaRes = await client.query(
+              `INSERT INTO prestamos (
+                  placa_activo, tipo_item, cantidad, solicitante, sede, motivo, fecha_salida,
+                  fecha_devolucion_esperada, estado, usuario_id, custodio_documento, solicitante_documento
+                )
+                VALUES ($1, 'electronica', 1, $2, $3, $4, COALESCE($5::date, CURRENT_DATE), $6, 'Activo', $7, $8, $8)
+                RETURNING *`,
+              [
+                equipo.placa,
+                finalNombreCustodio,
+                finalSede,
+                finalMotivo,
+                fecha_salida || fecha_prestamo || null,
+                finalFechaDevolucion,
+                finalUsuarioId,
+                finalCustodioDoc
+              ]
+            );
+            filasElectronica.push({ ...filaRes.rows[0], nombre_activo: equipo.nombre });
+          }
+          const prestamoRes = { rows: filasElectronica };
+          unidadesAdicionales.push(...filasElectronica.slice(1));
 
           // Si ya no quedan unidades libres pasa a 'En campo'; si quedan, sigue 'Disponible'
           await client.query(
@@ -2019,6 +2027,14 @@ router.post('/prestamos', requireOperadorOAdmin, async (req, res, next) => {
         } else {
 
           const activoActual = activoRes.rows[0];
+        const estadoActivo = String(activoActual.estado || '').toLowerCase();
+        if (/campo|prest|baja/.test(estadoActivo)) {
+          await client.query('ROLLBACK');
+          return res.status(409).json({
+            success: false,
+            message: `${activoActual.nombre || 'El equipo'} (${activoActual.placa}) no está disponible: estado actual "${activoActual.estado}".`
+          });
+        }
 
           const prestamoRes = await client.query(
             `INSERT INTO prestamos (
@@ -2069,20 +2085,23 @@ router.post('/prestamos', requireOperadorOAdmin, async (req, res, next) => {
         }
       }
 
-      // Registrar auditoría en historial_movimientos
-      await registrarMovimiento(client, {
-        tipo: 'Préstamo',
-        elemento_nombre: prestamoInsertado.nombre_activo || curPlaca,
-        placa_o_id: prestamoInsertado.placa_activo || curPlaca,
-        cantidad: prestamoInsertado.cantidad || finalCantidad,
-        responsable: finalNombreCustodio,
-        sede: finalSede,
-        fecha: new Date().toISOString(),
-        detalles: finalMotivo,
-        usuario_id: finalUsuarioId
-      });
+      for (const prestamoFila of [prestamoInsertado, ...unidadesAdicionales]) {
+        if (solicitud_id || solicitudId) prestamoFila.solicitud_id = solicitud_id || solicitudId;
+        // Registrar auditoría en historial_movimientos
+        await registrarMovimiento(client, {
+          tipo: 'Préstamo',
+          elemento_nombre: prestamoFila.nombre_activo || curPlaca,
+          placa_o_id: prestamoFila.placa_activo || curPlaca,
+          cantidad: prestamoFila.cantidad || finalCantidad,
+          responsable: finalNombreCustodio,
+          sede: finalSede,
+          fecha: new Date().toISOString(),
+          detalles: finalMotivo,
+          usuario_id: finalUsuarioId
+        });
 
-      prestamosInsertados.push(prestamoInsertado);
+        prestamosInsertados.push(prestamoFila);
+      }
     }
 
     // Si viene asociado a una solicitud_id, actualizar estado de la solicitud a 'APROBADA'
