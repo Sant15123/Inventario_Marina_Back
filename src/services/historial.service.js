@@ -1,4 +1,5 @@
 import { pool } from '../db.js';
+import { anotarRegistroHistorial } from './contextoHistorial.js';
 
 /**
  * Servicio centralizado de Historial y Auditoría de Movimientos
@@ -52,7 +53,20 @@ export const registrarMovimiento = async (clientOrPool, {
     documento_responsable ? String(documento_responsable).trim() : null
   ];
 
-  const result = await executor.query(query, values);
+  let result;
+  try {
+    result = await executor.query(query, values);
+  } catch (err) {
+    // usuario_id que no existe en perfiles (llave foránea): reintentar sin él,
+    // solo fuera de transacciones (en una transacción el error ya la invalidó)
+    if (err.code === '23503' && values[8] && executor === pool) {
+      values[8] = null;
+      result = await executor.query(query, values);
+    } else {
+      throw err;
+    }
+  }
+  anotarRegistroHistorial(result.rows[0]);
   return result.rows[0];
 };
 

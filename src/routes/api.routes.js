@@ -7,6 +7,8 @@ import {
   registrarEliminacion,
   responderErrorEliminacion,
 } from '../services/eliminacion.service.js';
+import { autorMovimiento, claveUsuario, datoFirmaHistorial } from '../services/contextoHistorial.js';
+import { verificarDatoServidor } from '../middleware/verifyToken.js';
 import {
   limpiarImagenDeItem,
   limpiarImagenReemplazada,
@@ -135,6 +137,48 @@ router.get('/historial', async (req, res) => {
 });
 
 // GET /api/historial/personal - Endpoint dedicado exclusivamente al historial personal del usuario
+// PATCH /api/historial/:id - Completar el detalle legible de un movimiento recién registrado
+// por el backend (lo usa el frontend en lugar de escribir un segundo registro duplicado).
+// Requiere el permiso firmado que el servidor entregó en `historial_registrado`.
+router.patch('/historial/:id', async (req, res) => {
+  try {
+    const id = parseInt(req.params.id, 10);
+    const exp = parseInt(req.body?.exp, 10);
+    const firma = String(req.body?.firma || '');
+    const ahora = Math.floor(Date.now() / 1000);
+
+    if (!Number.isInteger(id) || !Number.isInteger(exp) || !firma) {
+      return res.status(400).json({ success: false, message: 'Solicitud incompleta para actualizar el movimiento.' });
+    }
+    if (exp < ahora || !claveUsuario(req.user) || !verificarDatoServidor(datoFirmaHistorial(id, req.user, exp), firma)) {
+      return res.status(403).json({ success: false, message: 'No tienes permiso para modificar este movimiento del historial.' });
+    }
+
+    const detalles = typeof req.body?.detalles === 'string' ? req.body.detalles.trim().slice(0, 1000) : '';
+    const tipo = typeof req.body?.tipo === 'string' ? req.body.tipo.trim().slice(0, 50) : '';
+    const cantidadNum = parseInt(req.body?.cantidad, 10);
+    const cantidad = Number.isInteger(cantidadNum) && cantidadNum > 0 ? cantidadNum : null;
+
+    const result = await pool.query(
+      `UPDATE historial_movimientos
+          SET detalles = COALESCE(NULLIF($1, ''), detalles),
+              tipo = COALESCE(NULLIF($2, ''), tipo),
+              cantidad = COALESCE($3, cantidad)
+        WHERE id = $4
+        RETURNING *`,
+      [detalles, tipo, cantidad, id]
+    );
+
+    if (result.rowCount === 0) {
+      return res.status(404).json({ success: false, message: 'Movimiento no encontrado.' });
+    }
+    return res.json({ success: true, data: result.rows[0] });
+  } catch (error) {
+    console.error('Error al completar movimiento del historial:', error.message);
+    return res.status(500).json({ success: false, error: error.message });
+  }
+});
+
 router.get('/historial/personal', async (req, res) => {
   try {
     const { tipo, search, placa_o_id, sede, limit = 200, offset = 0 } = req.query;
@@ -278,7 +322,7 @@ router.post('/proyectos', async (req, res) => {
         elemento_nombre: `Proyecto: ${nuevoProyecto.nombre}`,
         placa_o_id: nuevoProyecto.id,
         cantidad: 1,
-        responsable: 'Coordinación STEAM',
+        ...autorMovimiento(req, 'Coordinación STEAM'),
         sede: nuevoProyecto.sede_municipio || 'Medellín',
         detalles: `Creación de proyecto STEAM: ${nuevoProyecto.nombre}`
       });
@@ -341,7 +385,7 @@ router.put('/proyectos/:id', async (req, res) => {
         elemento_nombre: `Proyecto: ${proyectoActualizado.nombre}`,
         placa_o_id: proyectoActualizado.id,
         cantidad: 1,
-        responsable: 'Coordinación STEAM',
+        ...autorMovimiento(req, 'Coordinación STEAM'),
         sede: proyectoActualizado.sede_municipio || 'Medellín',
         detalles: `Actualización de proyecto STEAM (Estado activo: ${proyectoActualizado.activo})`
       });
@@ -666,7 +710,7 @@ router.post('/activos', requireAdminOnly, async (req, res, next) => {
         elemento_nombre: nuevoActivo.nombre,
         placa_o_id: nuevoActivo.placa,
         cantidad: nuevoActivo.cantidad || 1,
-        responsable: nuevoActivo.responsable || nuevoActivo.custodio || 'Bodega Central',
+        ...autorMovimiento(req),
         sede: nuevoActivo.sede || 'Medellín',
         detalles: nuevoActivo.observaciones || 'Alta de nuevo activo tecnológico en inventario'
       });
@@ -838,9 +882,9 @@ const handleUpdateActivo = async (req, res, next) => {
         elemento_nombre: activoActualizado.nombre,
         placa_o_id: activoActualizado.placa,
         cantidad: activoActualizado.cantidad || 1,
-        responsable: activoActualizado.responsable || activoActualizado.custodio || 'Administrador',
+        ...autorMovimiento(req),
         sede: activoActualizado.sede || 'Medellín',
-        detalles: req.body?.motivo || req.body?.observaciones || (esBaja ? 'Activo dado de baja' : 'Actualización técnica de ficha/ubicación')
+        detalles: req.body?.motivo || (esBaja ? 'Activo dado de baja' : 'Actualización técnica de ficha/ubicación')
       });
     } catch (errHist) {
       console.warn('Aviso: no se pudo registrar auditoría de activo:', errHist.message);
@@ -1081,7 +1125,7 @@ router.post('/consumibles', requireAdminOnly, async (req, res, next) => {
         elemento_nombre: nuevoConsumible.material,
         placa_o_id: nuevoConsumible.id,
         cantidad: nuevoConsumible.disponible || 0,
-        responsable: 'Bodega Central',
+        ...autorMovimiento(req),
         sede: nuevoConsumible.ubicacion || 'Medellín',
         detalles: nuevoConsumible.observaciones || 'Ingreso inicial de consumible en bodega'
       });
@@ -1237,9 +1281,9 @@ router.put('/consumibles/:id', requireAdminOnly, async (req, res) => {
         elemento_nombre: consumibleActualizado.material,
         placa_o_id: consumibleActualizado.id,
         cantidad: consumibleActualizado.disponible || 1,
-        responsable: 'Bodega Central',
+        ...autorMovimiento(req),
         sede: consumibleActualizado.ubicacion || 'Medellín',
-        detalles: req.body?.motivo || req.body?.observaciones || (esBaja ? 'Consumible dado de baja' : 'Actualización de especificaciones de consumible')
+        detalles: req.body?.motivo || (esBaja ? 'Consumible dado de baja' : 'Actualización de especificaciones de consumible')
       });
     } catch (errHist) {
       console.warn('Aviso: no se pudo registrar auditoría de actualización consumible:', errHist.message);
@@ -3568,7 +3612,7 @@ router.post('/papeleria', requireAdminOnly, async (req, res) => {
         elemento_nombre: nuevoInsumo.material,
         placa_o_id: nuevoInsumo.id,
         cantidad: nuevoInsumo.disponible || 0,
-        responsable: nuevoInsumo.responsable || 'Bodega Central',
+        ...autorMovimiento(req),
         sede: nuevoInsumo.sede || 'Oficina FMO',
         detalles: nuevoInsumo.observaciones || 'Alta de insumo en papelería'
       });
@@ -3708,9 +3752,9 @@ const handleUpdatePapeleria = async (req, res) => {
         elemento_nombre: insumoActualizado.material,
         placa_o_id: insumoActualizado.id,
         cantidad: insumoActualizado.disponible || 1,
-        responsable: insumoActualizado.responsable || 'Bodega Central',
+        ...autorMovimiento(req),
         sede: insumoActualizado.sede || 'Oficina FMO',
-        detalles: req.body?.motivo || req.body?.observaciones || (esBaja ? 'Insumo de papelería dado de baja' : 'Actualización de ficha/stock de papelería')
+        detalles: req.body?.motivo || (esBaja ? 'Insumo de papelería dado de baja' : 'Actualización de ficha/stock de papelería')
       });
     } catch (errHist) {
       console.warn('Aviso: no se pudo registrar auditoría de papelería:', errHist.message);

@@ -38,6 +38,21 @@ const safeEqual = (a, b) => {
 };
 
 /**
+ * Firma un dato corto con el secreto del servidor (para permisos de un solo uso,
+ * por ejemplo completar el detalle de un registro del historial recién creado).
+ */
+export function firmarDatoServidor(data) {
+  const secret = getJwtSecret();
+  return secret ? sign(String(data), secret) : null;
+}
+
+export function verificarDatoServidor(data, firma) {
+  const secret = getJwtSecret();
+  if (!secret || !firma) return false;
+  return safeEqual(sign(String(data), secret), firma);
+}
+
+/**
  * Verifica firma y expiración de un token.
  * @returns {{ ok: true, payload: object } | { ok: false, reason: 'missing'|'format'|'signature'|'expired'|'config' }}
  */

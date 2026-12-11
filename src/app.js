@@ -16,6 +16,7 @@ import electronicaRoutes from './routes/electronicaRoutes.js';
 import solicitudesCompraRoutes from './routes/solicitudesCompra.routes.js';
 import inventarioImagenesRoutes from './routes/inventarioImagenes.routes.js';
 import { requireSession } from './middleware/requireSession.js';
+import { contextoHistorial } from './services/contextoHistorial.js';
 import { getEstadoTokenSupabase } from './middleware/verifyToken.js';
 import { exigeCambioPassword } from './services/passwordPolicy.js';
 
@@ -30,6 +31,8 @@ if (process.env.NODE_ENV !== 'test') {
 }
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
+// Registra qué movimientos del historial escribe cada petición (evita duplicados en el frontend)
+app.use(contextoHistorial);
 
 // Healthcheck
 app.get('/health', (req, res) => {
