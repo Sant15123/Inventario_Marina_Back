@@ -288,6 +288,24 @@ export const initDb = async () => {
       ALTER TABLE solicitudes_compra ADD COLUMN IF NOT EXISTS items JSONB DEFAULT '[]'::jsonb;
       ALTER TABLE solicitudes_compra ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ DEFAULT NOW();
       ALTER TABLE solicitudes_compra ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW();
+
+      -- Catálogo de contenedores de estante (misma estructura de la migración 20261210_contenedores_estante)
+      CREATE TABLE IF NOT EXISTS contenedores_estante (
+        id BIGSERIAL PRIMARY KEY,
+        codigo TEXT UNIQUE NOT NULL,
+        estante TEXT,
+        fila INTEGER,
+        columna INTEGER,
+        caja INTEGER,
+        etiqueta TEXT,
+        sede TEXT DEFAULT 'Medellín',
+        created_at TIMESTAMPTZ DEFAULT NOW(),
+        updated_at TIMESTAMPTZ DEFAULT NOW()
+      );
+      CREATE INDEX IF NOT EXISTS idx_contenedores_estante_codigo ON contenedores_estante (codigo);
+      CREATE INDEX IF NOT EXISTS idx_contenedores_estante_estante_fila ON contenedores_estante (estante, fila);
+      -- Sin RLS la tabla quedaría abierta a la llave pública de Supabase; el acceso va por esta API
+      ALTER TABLE contenedores_estante ENABLE ROW LEVEL SECURITY;
     `);
 
     // Sincronizar custodio_documento y solicitante_documento en prestamos

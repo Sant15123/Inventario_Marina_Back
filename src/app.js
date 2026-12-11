@@ -15,6 +15,7 @@ import mobiliarioRoutes from './routes/mobiliarioRoutes.js';
 import electronicaRoutes from './routes/electronicaRoutes.js';
 import solicitudesCompraRoutes from './routes/solicitudesCompra.routes.js';
 import inventarioImagenesRoutes from './routes/inventarioImagenes.routes.js';
+import contenedoresRoutes from './routes/contenedores.routes.js';
 import { requireSession } from './middleware/requireSession.js';
 import { contextoHistorial } from './services/contextoHistorial.js';
 import { getEstadoTokenSupabase } from './middleware/verifyToken.js';
@@ -67,6 +68,9 @@ app.use('/api/equipos-electronica', electronicaRoutes);
 
 // Fotos principales de los ítems (/api/inventario/imagen)
 app.use('/api/inventario', inventarioImagenesRoutes);
+
+// Catálogo de contenedores de estante (ubicaciones tipo D3-4.3)
+app.use('/api/contenedores', contenedoresRoutes);
 
 // Rutas de gestión de compras (/api/solicitudes-compra)
 app.use('/api/solicitudes-compra', solicitudesCompraRoutes);
