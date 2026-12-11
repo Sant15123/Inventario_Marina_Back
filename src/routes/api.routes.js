@@ -1717,9 +1717,9 @@ router.get('/prestamos', async (req, res, next) => {
     const query = `
       SELECT 
         p.*,
-        COALESCE(a.nombre, c.material, p.placa_activo) as nombre_activo,
-        a.marca,
-        a.modelo,
+        COALESCE(a.nombre, ee.nombre, c.material, p.placa_activo) as nombre_activo,
+        COALESCE(a.marca, ee.marca) AS marca,
+        COALESCE(a.modelo, ee.modelo) AS modelo,
         c.categoria as categoria_consumible,
         u.documento as usuario_documento,
         u.nombre_completo as usuario_nombre,
@@ -1728,6 +1728,7 @@ router.get('/prestamos', async (req, res, next) => {
         u.telefono as usuario_telefono
       FROM prestamos p
       LEFT JOIN activos a ON LOWER(p.placa_activo) = LOWER(a.placa)
+      LEFT JOIN equipos_electronica ee ON a.placa IS NULL AND LOWER(p.placa_activo) = LOWER(ee.placa)
       LEFT JOIN consumibles c ON LOWER(p.placa_activo) = LOWER(c.id)
       LEFT JOIN perfiles u ON p.usuario_id = u.id OR (p.usuario_id IS NULL AND LOWER(p.custodio_documento) = LOWER(u.documento))
       ORDER BY p.id DESC
@@ -1807,6 +1808,16 @@ router.post('/prestamos', requireOperadorOAdmin, async (req, res, next) => {
     } else if (rawItemId) {
       placasTarget.push(rawItemId);
     }
+    // Una placa repetida se presta una sola vez: en Electrónica las repeticiones suman cantidad
+    const repeticionesPlaca = new Map();
+    placasTarget.forEach((p) => {
+      const clave = p.toUpperCase();
+      repeticionesPlaca.set(clave, (repeticionesPlaca.get(clave) || 0) + 1);
+    });
+    const placasUnicas = [...repeticionesPlaca.keys()]
+      .map((clave) => placasTarget.find((p) => p.toUpperCase() === clave));
+    placasTarget.length = 0;
+    placasTarget.push(...placasUnicas);
 
     await client.query('BEGIN');
 
@@ -1921,66 +1932,140 @@ router.post('/prestamos', requireOperadorOAdmin, async (req, res, next) => {
         prestamoInsertado.nombre_activo = consumibleActual.material;
       } else {
         // Flujo de Activo Tecnológico / Físico
-        const activoRes = await client.query(
-          'SELECT * FROM activos WHERE LOWER(placa) = LOWER($1) OR id::text = $1 FOR UPDATE',
-          [curPlaca]
-        );
+        const activoRes = detectedTipo === 'electronica'
+          ? { rows: [] }
+          : await client.query(
+            'SELECT * FROM activos WHERE LOWER(placa) = LOWER($1) OR id::text = $1 FOR UPDATE',
+            [curPlaca]
+          );
 
-        if (activoRes.rows.length === 0) {
+        // Equipos de Electrónica (multímetros, cautines...): se prestan por cantidad
+        const electronicaRes = activoRes.rows.length === 0
+          ? await client.query(
+            'SELECT * FROM equipos_electronica WHERE LOWER(placa) = LOWER($1) OR id::text = $1 FOR UPDATE',
+            [curPlaca]
+          )
+          : { rows: [] };
+
+        if (activoRes.rows.length === 0 && electronicaRes.rows.length === 0) {
           await client.query('ROLLBACK');
           return res.status(404).json({
             success: false,
-            message: `Activo con placa o identificador ${curPlaca} no encontrado.`
+            message: `Equipo con placa o identificador ${curPlaca} no encontrado en Equipos Tecnológicos ni en Equipos de Electrónica.`
           });
         }
 
-        const activoActual = activoRes.rows[0];
+        if (electronicaRes.rows.length > 0) {
+          const equipo = electronicaRes.rows[0];
+          const repeticiones = repeticionesPlaca.get(curPlaca.toUpperCase()) || 1;
+          const cantidadPedida = repeticiones > 1 ? repeticiones : finalCantidad;
 
-        const prestamoRes = await client.query(
-          `INSERT INTO prestamos (
-              placa_activo,
-              tipo_item,
-              cantidad,
-              solicitante,
-              sede,
-              motivo,
-              fecha_salida,
-              fecha_devolucion_esperada,
-              estado,
-              usuario_id,
-              custodio_documento,
-              solicitante_documento
-            )
-            VALUES ($1, 'activo', 1, $2, $3, $4, COALESCE($5::date, CURRENT_DATE), $6, 'Activo', $7, $8, $8)
-            RETURNING *`,
-          [
-            activoActual.placa,
-            finalNombreCustodio,
-            finalSede,
-            finalMotivo,
-            fecha_salida || fecha_prestamo || null,
-            finalFechaDevolucion,
-            finalUsuarioId,
-            finalCustodioDoc
-          ]
-        );
+          if (String(equipo.estado || '').toLowerCase().includes('baja')) {
+            await client.query('ROLLBACK');
+            return res.status(400).json({ success: false, message: `${equipo.nombre} está dado de baja y no se puede prestar.` });
+          }
 
-        // Actualizar el estado del activo físico a 'En campo' / 'EN_PRESTAMO'
-        await client.query(
-          `UPDATE activos
-            SET estado = 'En campo',
-                custodio = $1,
-                fecha_devolucion = $2,
-                custodio_documento = $3,
-                usuario_id = $4
-            WHERE placa = $5`,
-          [finalNombreCustodio, finalFechaDevolucion, finalCustodioDoc, finalUsuarioId, activoActual.placa]
-        );
+          const prestadosRes = await client.query(
+            `SELECT COALESCE(SUM(GREATEST(COALESCE(cantidad, 1), 1)), 0)::int AS prestados
+               FROM prestamos
+              WHERE LOWER(placa_activo) = LOWER($1)
+                AND COALESCE(estado, 'Activo') NOT IN ('Devuelto', 'Cancelado', 'Anulado')`,
+            [equipo.placa]
+          );
+          const total = Math.max(1, parseInt(equipo.cantidad, 10) || 1);
+          const disponibles = Math.max(0, total - (prestadosRes.rows[0]?.prestados || 0));
 
-        prestamoInsertado = prestamoRes.rows[0];
-        prestamoInsertado.nombre_activo = activoActual.nombre;
-        if (solicitud_id || solicitudId) {
-          prestamoInsertado.solicitud_id = solicitud_id || solicitudId;
+          if (cantidadPedida > disponibles) {
+            await client.query('ROLLBACK');
+            return res.status(400).json({
+              success: false,
+              message: `Stock insuficiente para ${equipo.nombre} (Solicitado: ${cantidadPedida}, Disponible: ${disponibles})`
+            });
+          }
+
+          const prestamoRes = await client.query(
+            `INSERT INTO prestamos (
+                placa_activo, tipo_item, cantidad, solicitante, sede, motivo, fecha_salida,
+                fecha_devolucion_esperada, estado, usuario_id, custodio_documento, solicitante_documento
+              )
+              VALUES ($1, 'electronica', $2, $3, $4, $5, COALESCE($6::date, CURRENT_DATE), $7, 'Activo', $8, $9, $9)
+              RETURNING *`,
+            [
+              equipo.placa,
+              cantidadPedida,
+              finalNombreCustodio,
+              finalSede,
+              finalMotivo,
+              fecha_salida || fecha_prestamo || null,
+              finalFechaDevolucion,
+              finalUsuarioId,
+              finalCustodioDoc
+            ]
+          );
+
+          // Si ya no quedan unidades libres pasa a 'En campo'; si quedan, sigue 'Disponible'
+          await client.query(
+            `UPDATE equipos_electronica
+                SET estado = $1, updated_at = NOW()
+              WHERE id = $2`,
+            [disponibles - cantidadPedida <= 0 ? 'En campo' : 'Disponible', equipo.id]
+          );
+
+          prestamoInsertado = prestamoRes.rows[0];
+          prestamoInsertado.nombre_activo = equipo.nombre;
+          if (solicitud_id || solicitudId) {
+            prestamoInsertado.solicitud_id = solicitud_id || solicitudId;
+          }
+        } else {
+
+          const activoActual = activoRes.rows[0];
+
+          const prestamoRes = await client.query(
+            `INSERT INTO prestamos (
+                placa_activo,
+                tipo_item,
+                cantidad,
+                solicitante,
+                sede,
+                motivo,
+                fecha_salida,
+                fecha_devolucion_esperada,
+                estado,
+                usuario_id,
+                custodio_documento,
+                solicitante_documento
+              )
+              VALUES ($1, 'activo', 1, $2, $3, $4, COALESCE($5::date, CURRENT_DATE), $6, 'Activo', $7, $8, $8)
+              RETURNING *`,
+            [
+              activoActual.placa,
+              finalNombreCustodio,
+              finalSede,
+              finalMotivo,
+              fecha_salida || fecha_prestamo || null,
+              finalFechaDevolucion,
+              finalUsuarioId,
+              finalCustodioDoc
+            ]
+          );
+
+          // Actualizar el estado del activo físico a 'En campo' / 'EN_PRESTAMO'
+          await client.query(
+            `UPDATE activos
+              SET estado = 'En campo',
+                  custodio = $1,
+                  fecha_devolucion = $2,
+                  custodio_documento = $3,
+                  usuario_id = $4
+              WHERE placa = $5`,
+            [finalNombreCustodio, finalFechaDevolucion, finalCustodioDoc, finalUsuarioId, activoActual.placa]
+          );
+
+          prestamoInsertado = prestamoRes.rows[0];
+          prestamoInsertado.nombre_activo = activoActual.nombre;
+          if (solicitud_id || solicitudId) {
+            prestamoInsertado.solicitud_id = solicitud_id || solicitudId;
+          }
         }
       }
 
@@ -1988,8 +2073,8 @@ router.post('/prestamos', requireOperadorOAdmin, async (req, res, next) => {
       await registrarMovimiento(client, {
         tipo: 'Préstamo',
         elemento_nombre: prestamoInsertado.nombre_activo || curPlaca,
-        placa_o_id: curPlaca,
-        cantidad: finalCantidad,
+        placa_o_id: prestamoInsertado.placa_activo || curPlaca,
+        cantidad: prestamoInsertado.cantidad || finalCantidad,
         responsable: finalNombreCustodio,
         sede: finalSede,
         fecha: new Date().toISOString(),
@@ -2044,10 +2129,13 @@ const handleDevolverPrestamo = async (req, res, next) => {
     const prestamoRes = await client.query(
       `SELECT 
          p.*,
-         COALESCE(a.nombre, c.material, p.placa_activo) AS nombre_activo,
-         a.sede AS activo_sede
+         COALESCE(a.nombre, ee.nombre, c.material, p.placa_activo) AS nombre_activo,
+         COALESCE(a.sede, ee.sede) AS activo_sede,
+         ee.id AS electronica_id,
+         ee.cantidad AS electronica_cantidad
        FROM prestamos p
        LEFT JOIN activos a ON LOWER(p.placa_activo) = LOWER(a.placa)
+       LEFT JOIN equipos_electronica ee ON a.placa IS NULL AND LOWER(p.placa_activo) = LOWER(ee.placa)
        LEFT JOIN consumibles c ON LOWER(p.placa_activo) = LOWER(c.id)
        WHERE p.id = $1 FOR UPDATE OF p`,
       [id]
@@ -2077,11 +2165,32 @@ const handleDevolverPrestamo = async (req, res, next) => {
     const esConsumible = prestamo.tipo_item === 'consumible' ||
       (prestamo.placa_activo && (prestamo.placa_activo.toUpperCase().startsWith('ROB') || prestamo.placa_activo.toUpperCase().startsWith('MAT')));
 
+    const esElectronica = !esConsumible && Boolean(prestamo.electronica_id);
+
     if (esConsumible) {
       const cantRestaurar = Math.max(1, prestamo.cantidad || 1);
       await client.query(
         'UPDATE consumibles SET disponible = disponible + $1 WHERE LOWER(id) = LOWER($2)',
         [cantRestaurar, prestamo.placa_activo]
+      );
+    } else if (esElectronica) {
+      // Electrónica: el préstamo ya quedó 'Devuelto'; se recalculan las unidades libres
+      const prestadosRes = await client.query(
+        `SELECT COALESCE(SUM(GREATEST(COALESCE(cantidad, 1), 1)), 0)::int AS prestados
+           FROM prestamos
+          WHERE LOWER(placa_activo) = LOWER($1)
+            AND COALESCE(estado, 'Activo') NOT IN ('Devuelto', 'Cancelado', 'Anulado')`,
+        [prestamo.placa_activo]
+      );
+      const total = Math.max(1, parseInt(prestamo.electronica_cantidad, 10) || 1);
+      const libres = total - (prestadosRes.rows[0]?.prestados || 0);
+      await client.query(
+        `UPDATE equipos_electronica
+            SET estado = CASE WHEN LOWER(COALESCE(estado, '')) LIKE '%baja%' THEN estado
+                              WHEN $1::int > 0 THEN 'Disponible' ELSE 'En campo' END,
+                updated_at = NOW()
+          WHERE id = $2`,
+        [libres, prestamo.electronica_id]
       );
     } else {
       await client.query(
@@ -2097,7 +2206,9 @@ const handleDevolverPrestamo = async (req, res, next) => {
     // REGISTRO OBLIGATORIO Y ATÓMICO EN HISTORIAL DE MOVIMIENTOS (Única inserción)
     let nombreEquipo = prestamo.nombre_activo || `Activo ${prestamo.placa_activo}`;
     try {
-      if (!esConsumible) {
+      if (esElectronica) {
+        nombreEquipo = prestamo.nombre_activo || nombreEquipo;
+      } else if (!esConsumible) {
         const actRes = await client.query('SELECT nombre FROM activos WHERE LOWER(placa) = LOWER($1)', [prestamo.placa_activo]);
         if (actRes.rows.length > 0 && actRes.rows[0].nombre) {
           nombreEquipo = actRes.rows[0].nombre;
@@ -2241,9 +2352,9 @@ const handleUpdatePrestamo = async (req, res) => {
     const enrichedQuery = `
       SELECT 
         p.*,
-        COALESCE(a.nombre, c.material, p.placa_activo) as nombre_activo,
-        a.marca,
-        a.modelo,
+        COALESCE(a.nombre, ee.nombre, c.material, p.placa_activo) as nombre_activo,
+        COALESCE(a.marca, ee.marca) AS marca,
+        COALESCE(a.modelo, ee.modelo) AS modelo,
         c.categoria as categoria_consumible,
         u.documento as usuario_documento,
         u.nombre_completo as usuario_nombre,
@@ -2252,6 +2363,7 @@ const handleUpdatePrestamo = async (req, res) => {
         u.telefono as usuario_telefono
       FROM prestamos p
       LEFT JOIN activos a ON LOWER(p.placa_activo) = LOWER(a.placa)
+      LEFT JOIN equipos_electronica ee ON a.placa IS NULL AND LOWER(p.placa_activo) = LOWER(ee.placa)
       LEFT JOIN consumibles c ON LOWER(p.placa_activo) = LOWER(c.id)
       LEFT JOIN perfiles u ON p.usuario_id = u.id OR (p.usuario_id IS NULL AND LOWER(p.custodio_documento) = LOWER(u.documento))
       WHERE p.id = $1
@@ -2294,9 +2406,9 @@ router.get('/prestamos/:id', async (req, res) => {
     const query = `
       SELECT 
         p.*,
-        COALESCE(a.nombre, c.material, p.placa_activo) as nombre_activo,
-        a.marca,
-        a.modelo,
+        COALESCE(a.nombre, ee.nombre, c.material, p.placa_activo) as nombre_activo,
+        COALESCE(a.marca, ee.marca) AS marca,
+        COALESCE(a.modelo, ee.modelo) AS modelo,
         c.categoria as categoria_consumible,
         u.documento as usuario_documento,
         u.nombre_completo as usuario_nombre,
@@ -2305,6 +2417,7 @@ router.get('/prestamos/:id', async (req, res) => {
         u.telefono as usuario_telefono
       FROM prestamos p
       LEFT JOIN activos a ON LOWER(p.placa_activo) = LOWER(a.placa)
+      LEFT JOIN equipos_electronica ee ON a.placa IS NULL AND LOWER(p.placa_activo) = LOWER(ee.placa)
       LEFT JOIN consumibles c ON LOWER(p.placa_activo) = LOWER(c.id)
       LEFT JOIN perfiles u ON p.usuario_id = u.id OR (p.usuario_id IS NULL AND LOWER(p.custodio_documento) = LOWER(u.documento))
       WHERE p.id = $1
